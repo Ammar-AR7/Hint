@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ar" dir="rtl" class="dark" data-accent="teal">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hint — مساعد الترجمة والقاموس الذكي</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Tajawal:wght@400;500;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var search = window.location.search || '';
+          var isOverlay =
+            search.indexOf('view=translation-popup') !== -1 ||
+            search.indexOf('view=suggestion-bar') !== -1 ||
+            search.indexOf('view=region-capture') !== -1;
+          var root = document.documentElement;
+          if (isOverlay) {
+            root.style.background = 'transparent';
+            root.style.setProperty('--background', 'transparent');
+            root.classList.add('hint-overlay');
+          }
+          var raw = localStorage.getItem('hint-ui-preferences');
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            var st = parsed && parsed.state ? parsed.state : parsed;
+            var lang = st && st.language === 'en' ? 'en' : 'ar';
+            var theme = st && st.theme ? st.theme : 'dark';
+            var accent = st && st.accentColor ? st.accentColor : 'teal';
+            var fontSize = st && st.fontSize ? String(st.fontSize) : '15';
+            root.setAttribute('lang', lang);
+            root.setAttribute('dir', lang === 'ar' ? 'rtl' : 'ltr');
+            root.setAttribute('data-font-size', fontSize);
+            root.classList.toggle('dark', theme !== 'light');
+            root.classList.toggle('light', theme === 'light');
+            if (accent && accent.startsWith('#')) {
+              root.style.setProperty('--primary-color', accent);
+            } else if (accent) {
+              root.setAttribute('data-accent', accent);
+            }
+            if (st && st.arabicFont) {
+              root.style.setProperty(
+                '--font-ar',
+                "'" + st.arabicFont + "', 'Cairo', 'Segoe UI', Tahoma, system-ui, sans-serif"
+              );
+            }
+            if (st && st.englishFont) {
+              root.style.setProperty(
+                '--font-en',
+                "'" + st.englishFont + "', 'Inter', 'Segoe UI', system-ui, sans-serif"
+              );
+            }
+            if (isOverlay) {
+              root.style.background = 'transparent';
+              root.style.setProperty('--background', 'transparent');
+            }
+          }
+        } catch (_) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-background text-foreground antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

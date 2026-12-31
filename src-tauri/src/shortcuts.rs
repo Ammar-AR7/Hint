@@ -1,0 +1,445 @@
+use std::collections::HashSet;
+use std::sync::{mpsc, Mutex, OnceLock};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::window_mgr;
+
+pub const DEFAULT_INSTANT_TRANSLATE: &str = "Alt+Q";
+pub const DEFAULT_OCR_CAPTURE: &str = "Ctrl+Shift+O";
+pub const DEFAULT_TOGGLE_WINDOW: &str = "Ctrl+Alt+H";
+pub const DEFAULT_TOGGLE_TYPING: &str = "Ctrl+Shift+T";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalShortcutsConfig {
+    pub enabled: bool,
+    pub instant_translate: String,
+    pub ocr_capture: String,
+    pub toggle_window: String,
+    pub toggle_typing: String,
+}
+
+impl Default for GlobalShortcutsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            instant_translate: DEFAULT_INSTANT_TRANSLATE.to_string(),
+            ocr_capture: DEFAULT_OCR_CAPTURE.to_string(),
+            toggle_window: DEFAULT_TOGGLE_WINDOW.to_string(),
+            toggle_typing: DEFAULT_TOGGLE_TYPING.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ShortcutBindState {
+    pub shortcut: String,
+    pub active: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GlobalShortcutsStatus {
+    pub enabled: bool,
+    pub instant_translate: ShortcutBindState,
+    pub ocr_capture: ShortcutBindState,
+    pub toggle_window: ShortcutBindState,
+    pub toggle_typing: ShortcutBindState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShortcutActionEvent {
+    pub action: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParsedHotkey {
+    pub modifiers: u32,
+    pub vk: u32,
+}
+
+const MOD_ALT_FLAG: u32 = 0x0001;
+const MOD_CONTROL_FLAG: u32 = 0x0002;
+const MOD_SHIFT_FLAG: u32 = 0x0004;
+const MOD_WIN_FLAG: u32 = 0x0008;
+const MOD_NOREPEAT_FLAG: u32 = 0x4000;
+
+pub fn default_shortcut_for(action_id: &str) -> Option<&'static str> {
+    match action_id {
+        "instant_translate" => Some(DEFAULT_INSTANT_TRANSLATE),
+        "ocr_capture" => Some(DEFAULT_OCR_CAPTURE),
+        "toggle_window" => Some(DEFAULT_TOGGLE_WINDOW),
+        "toggle_typing" => Some(DEFAULT_TOGGLE_TYPING),
+        _ => None,
+    }
+}
+
+pub fn parse_shortcut_spec(raw: &str) -> Result<Option<ParsedHotkey>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+
+    let mut modifiers: u32 = 0;
+    let mut vk: Option<u32> = None;
+
+    for token in trimmed.split('+').map(str::trim).filter(|s| !s.is_empty()) {
+        match token.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => modifiers |= MOD_CONTROL_FLAG,
+            "alt" => modifiers |= MOD_ALT_FLAG,
+            "shift" => modifiers |= MOD_SHIFT_FLAG,
+            "win" | "super" | "meta" => modifiers |= MOD_WIN_FLAG,
+            other => {
+                if vk.is_some() {
+                    return Err(format!("Shortcut '{trimmed}' cannot have multiple main keys"));
+                }
+                vk = Some(parse_virtual_key(other)?);
+            }
+        }
+    }
+
+    let key = vk.ok_or_else(|| format!("Shortcut '{trimmed}' is missing a main key"))?;
+    let is_function_key = (0x70..=0x7B).contains(&key);
+    if modifiers == 0 && !is_function_key {
+        return Err("Include at least Ctrl, Alt, Shift, or Win (or use F1-F12)".into());
+    }
+
+    Ok(Some(ParsedHotkey {
+        modifiers: modifiers | MOD_NOREPEAT_FLAG,
+        vk: key,
+    }))
+}
+
+fn parse_virtual_key(token: &str) -> Result<u32, String> {
+    if token.len() == 1 {
+        let ch = token.chars().next().unwrap().to_ascii_uppercase();
+        if ch.is_ascii_alphanumeric() {
+            return Ok(ch as u32);
+        }
+    }
+    match token {
+        "f1" => Ok(0x70),
+        "f2" => Ok(0x71),
+        "f3" => Ok(0x72),
+        "f4" => Ok(0x73),
+        "f5" => Ok(0x74),
+        "f6" => Ok(0x75),
+        "f7" => Ok(0x76),
+        "f8" => Ok(0x77),
+        "f9" => Ok(0x78),
+        "f10" => Ok(0x79),
+        "f11" => Ok(0x7A),
+        "f12" => Ok(0x7B),
+        "space" => Ok(0x20),
+        "enter" | "return" => Ok(0x0D),
+        "tab" => Ok(0x09),
+        "insert" | "ins" => Ok(0x2D),
+        "delete" | "del" => Ok(0x2E),
+        "home" => Ok(0x24),
+        "end" => Ok(0x23),
+        "pageup" | "pgup" => Ok(0x21),
+        "pagedown" | "pgdn" => Ok(0x22),
+        "left" | "arrowleft" => Ok(0x25),
+        "up" | "arrowup" => Ok(0x26),
+        "right" | "arrowright" => Ok(0x27),
+        "down" | "arrowdown" => Ok(0x28),
+        "pause" => Ok(0x13),
+        _ => Err(format!("Unsupported shortcut key '{token}'")),
+    }
+}
+
+pub fn detect_conflicts(cfg: &GlobalShortcutsConfig) -> Vec<String> {
+    let entries = [
+        ("instant_translate", &cfg.instant_translate),
+        ("ocr_capture", &cfg.ocr_capture),
+        ("toggle_window", &cfg.toggle_window),
+        ("toggle_typing", &cfg.toggle_typing),
+    ];
+    let mut seen: HashSet<(u32, u32)> = HashSet::new();
+    let mut conflicts = Vec::new();
+    for (action, spec) in entries {
+        if let Ok(Some(parsed)) = parse_shortcut_spec(spec) {
+            let key = (parsed.modifiers, parsed.vk);
+            if !seen.insert(key) {
+                conflicts.push(format!("{action}:{spec}"));
+            }
+        }
+    }
+    conflicts
+}
+
+#[cfg(target_os = "windows")]
+mod win_hotkeys {
+    use super::*;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_APP, WM_HOTKEY, WM_QUIT,
+    };
+
+    const ID_INSTANT_TRANSLATE: i32 = 1;
+    const ID_OCR_CAPTURE: i32 = 2;
+    const ID_TOGGLE_WINDOW: i32 = 3;
+    const ID_TOGGLE_TYPING: i32 = 4;
+    const WM_RELOAD_HOTKEYS: u32 = WM_APP + 55;
+
+    enum WorkerCmd {
+        Apply(GlobalShortcutsConfig, mpsc::SyncSender<GlobalShortcutsStatus>),
+    }
+
+    struct HotkeyWorkerHandle {
+        thread_id: u32,
+        cmd_tx: mpsc::Sender<WorkerCmd>,
+        join: Option<std::thread::JoinHandle<()>>,
+    }
+
+    static WORKER: OnceLock<Mutex<Option<HotkeyWorkerHandle>>> = OnceLock::new();
+    static LAST_STATUS: OnceLock<Mutex<GlobalShortcutsStatus>> = OnceLock::new();
+
+    fn register_single(id: i32, raw: &str, enabled: bool) -> ShortcutBindState {
+        let trimmed = raw.trim().to_string();
+        if !enabled || trimmed.is_empty() {
+            return ShortcutBindState {
+                shortcut: trimmed,
+                active: false,
+                error: None,
+            };
+        }
+        match parse_shortcut_spec(&trimmed) {
+            Ok(Some(parsed)) => {
+                let res = unsafe {
+                    RegisterHotKey(None, id, HOT_KEY_MODIFIERS(parsed.modifiers), parsed.vk)
+                };
+                match res {
+                    Ok(()) => ShortcutBindState {
+                        shortcut: trimmed,
+                        active: true,
+                        error: None,
+                    },
+                    Err(err) => ShortcutBindState {
+                        shortcut: trimmed,
+                        active: false,
+                        error: Some(format!("Shortcut conflict or unavailable: {err}")),
+                    },
+                }
+            }
+            Ok(None) => ShortcutBindState {
+                shortcut: trimmed,
+                active: false,
+                error: None,
+            },
+            Err(msg) => ShortcutBindState {
+                shortcut: trimmed,
+                active: false,
+                error: Some(msg),
+            },
+        }
+    }
+
+    fn apply_on_thread(cfg: &GlobalShortcutsConfig) -> GlobalShortcutsStatus {
+        unsafe {
+            let _ = UnregisterHotKey(None, ID_INSTANT_TRANSLATE);
+            let _ = UnregisterHotKey(None, ID_OCR_CAPTURE);
+            let _ = UnregisterHotKey(None, ID_TOGGLE_WINDOW);
+            let _ = UnregisterHotKey(None, ID_TOGGLE_TYPING);
+        }
+
+        let status = GlobalShortcutsStatus {
+            enabled: cfg.enabled,
+            instant_translate: register_single(
+                ID_INSTANT_TRANSLATE,
+                &cfg.instant_translate,
+                cfg.enabled,
+            ),
+            ocr_capture: register_single(ID_OCR_CAPTURE, &cfg.ocr_capture, cfg.enabled),
+            toggle_window: register_single(ID_TOGGLE_WINDOW, &cfg.toggle_window, cfg.enabled),
+            toggle_typing: register_single(ID_TOGGLE_TYPING, &cfg.toggle_typing, cfg.enabled),
+        };
+
+        if let Some(lock) = LAST_STATUS.get() {
+            if let Ok(mut g) = lock.lock() {
+                *g = status.clone();
+            }
+        }
+        status
+    }
+
+    fn handle_hotkey_pressed(app: &AppHandle, id: i32) {
+        match id {
+            ID_INSTANT_TRANSLATE => {
+                window_mgr::show_translation_popup_at_cursor(app, None, None);
+                let _ = app.emit(
+                    "hint://shortcut-triggered",
+                    ShortcutActionEvent {
+                        action: "instant_translate".into(),
+                        value: "triggered".into(),
+                    },
+                );
+            }
+            ID_OCR_CAPTURE => {
+                window_mgr::show_region_capture(app);
+                let _ = app.emit(
+                    "hint://shortcut-triggered",
+                    ShortcutActionEvent {
+                        action: "ocr_capture".into(),
+                        value: "triggered".into(),
+                    },
+                );
+            }
+            ID_TOGGLE_WINDOW => {
+                window_mgr::toggle_main_window(app);
+                let _ = app.emit(
+                    "hint://shortcut-triggered",
+                    ShortcutActionEvent {
+                        action: "toggle_window".into(),
+                        value: "triggered".into(),
+                    },
+                );
+            }
+            ID_TOGGLE_TYPING => {
+                if let Some(tray_state) = app.try_state::<crate::tray::TrayRuntimeState>() {
+                    let next = !tray_state.is_typing_enabled();
+                    tray_state.update_typing_enabled(next);
+                    if let Some(state) = app.try_state::<crate::AppState>() {
+                        let _ = state
+                            .db
+                            .set_setting("typing_enabled", if next { "true" } else { "false" });
+                    }
+                    let _ = app.emit("hint://typing-toggled", next);
+                    let _ = app.emit(
+                        "hint://shortcut-triggered",
+                        ShortcutActionEvent {
+                            action: "toggle_typing".into(),
+                            value: if next { "enabled" } else { "disabled" }.into(),
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn spawn_worker(app: AppHandle, initial: GlobalShortcutsConfig) {
+        let _ = LAST_STATUS.get_or_init(|| Mutex::new(GlobalShortcutsStatus::default()));
+        let cell = WORKER.get_or_init(|| Mutex::new(None));
+        if cell.lock().map(|g| g.is_some()).unwrap_or(false) {
+            return;
+        }
+
+        let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<u32>(1);
+
+        let join_res = std::thread::Builder::new()
+            .name("hint-global-hotkeys".into())
+            .spawn(move || unsafe {
+                let mut msg = MSG::default();
+                let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                let tid = GetCurrentThreadId();
+                let _ = apply_on_thread(&initial);
+                let _ = ready_tx.send(tid);
+
+                loop {
+                    let ret = GetMessageW(&mut msg, None, 0, 0);
+                    if ret.0 <= 0 {
+                        break;
+                    }
+                    if msg.message == WM_HOTKEY {
+                        handle_hotkey_pressed(&app, msg.wParam.0 as i32);
+                    } else if msg.message == WM_RELOAD_HOTKEYS {
+                        while let Ok(WorkerCmd::Apply(next_cfg, reply)) = cmd_rx.try_recv() {
+                            let status = apply_on_thread(&next_cfg);
+                            let _ = reply.send(status);
+                        }
+                    }
+                }
+
+                let _ = UnregisterHotKey(None, ID_INSTANT_TRANSLATE);
+                let _ = UnregisterHotKey(None, ID_OCR_CAPTURE);
+                let _ = UnregisterHotKey(None, ID_TOGGLE_WINDOW);
+                let _ = UnregisterHotKey(None, ID_TOGGLE_TYPING);
+            });
+
+        if let Ok(join_handle) = join_res {
+            if let Ok(thread_id) = ready_rx.recv() {
+                if let Ok(mut g) = cell.lock() {
+                    *g = Some(HotkeyWorkerHandle {
+                        thread_id,
+                        cmd_tx,
+                        join: Some(join_handle),
+                    });
+                }
+            } else {
+                let _ = join_handle.join();
+            }
+        }
+    }
+
+    pub fn apply(cfg: GlobalShortcutsConfig) -> Result<GlobalShortcutsStatus, String> {
+        let Some(cell) = WORKER.get() else {
+            return Err("Shortcut worker is not initialized".into());
+        };
+        let (cmd_tx, thread_id) = {
+            let guard = cell
+                .lock()
+                .map_err(|e| format!("Worker lock poisoned: {e}"))?;
+            let Some(ref handle) = *guard else {
+                return Err("Shortcut worker handle unavailable".into());
+            };
+            (handle.cmd_tx.clone(), handle.thread_id)
+        };
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        cmd_tx
+            .send(WorkerCmd::Apply(cfg, reply_tx))
+            .map_err(|e| format!("Failed sending shortcut config: {e}"))?;
+        unsafe {
+            let _ = PostThreadMessageW(thread_id, WM_RELOAD_HOTKEYS, WPARAM(0), LPARAM(0));
+        }
+        reply_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| "Timed out waiting for shortcut registration".into())
+    }
+
+    pub fn current_status() -> GlobalShortcutsStatus {
+        LAST_STATUS
+            .get()
+            .and_then(|l| l.lock().ok().map(|g| g.clone()))
+            .unwrap_or_default()
+    }
+
+    pub fn shutdown() {
+        let handle = WORKER.get().and_then(|cell| match cell.lock() {
+            Ok(mut guard) => guard.take(),
+            Err(p) => p.into_inner().take(),
+        });
+        if let Some(mut h) = handle {
+            unsafe {
+                let _ = PostThreadMessageW(h.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+            if let Some(join) = h.join.take() {
+                let _ = join.join();
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod win_hotkeys {
+    use super::*;
+    pub fn spawn_worker(_app: AppHandle, _initial: GlobalShortcutsConfig) {}
+    pub fn apply(cfg: GlobalShortcutsConfig) -> Result<GlobalShortcutsStatus, String> {
+        Ok(GlobalShortcutsStatus {
+            enabled: cfg.enabled,
+            ..Default::default()
+        })
+    }
+    pub fn current_status() -> GlobalShortcutsStatus {
+        GlobalShortcutsStatus::default()
+    }
+    pub fn shutdown() {}
+}
+
+pub use win_hotkeys::{apply, current_status, shutdown, spawn_worker};

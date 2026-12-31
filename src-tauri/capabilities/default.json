@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default permissions for Hint main, translation popup, suggestion bar, and region capture windows",
+  "windows": ["main", "translation-popup", "suggestion-bar", "region-capture"],
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "fs:default",
+    "autostart:default",
+    "shell:default"
+  ]
+}

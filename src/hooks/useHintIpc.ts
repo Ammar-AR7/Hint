@@ -1,0 +1,871 @@
+import { invoke } from '@tauri-apps/api/core';
+import type {
+  AcronymEntry,
+  AppRule,
+  DictionaryEntry,
+  DictionaryFilter,
+  DictionarySearchResponse,
+  DocumentExportFormat,
+  GlossaryEntry,
+  HistoryItem,
+  Keybinding,
+  ModelTierInfo,
+  ShortcutAction,
+  SuggestionItem,
+  TranslationRequest,
+  TranslationResult,
+} from '@/types';
+
+export function isTauriRuntime(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Rich offline mock data for browser preview / fallback when outside Tauri
+// ---------------------------------------------------------------------------
+
+const MOCK_DICTIONARY: Record<string, DictionaryEntry> = {
+  idle: {
+    word: 'idle',
+    phonetic: '/ˈaɪ.dəl/',
+    inflections: ['idled', 'idling', 'idler', 'idlest'],
+    exactSenses: [
+      {
+        pos: 'adj',
+        enDefinition: 'Not active or in use; spending time doing nothing.',
+        arTranslation: 'خامل، عاطل، غير نشط، في وضع السكون',
+        exampleEn: 'The engine was left idle while we waited.',
+        exampleAr: 'تُرك المحرك في وضع السكون بينما كنا ننتظر.',
+      },
+      {
+        pos: 'v',
+        enDefinition: 'Run slowly while disconnected from a load; spend time lazily.',
+        arTranslation: 'يعمل في وضع الخمول، يتكاسل، يضيّع الوقت',
+        exampleEn: 'The server idles at 2% CPU overnight.',
+        exampleAr: 'يعمل الخادم في وضع الخمول عند 2% من المعالج ليلاً.',
+      },
+      {
+        pos: 'n',
+        enDefinition: 'A state of inactivity or low-power operation.',
+        arTranslation: 'حالة الخمول، وضع السكون',
+      },
+    ],
+    partialMatches: [
+      { term: 'idle time', pos: 'n', arTranslation: 'وقت الخمول / فترة التوقف' },
+      { term: 'idle thread', pos: 'n', arTranslation: 'خيط المعالجة الخامل' },
+      { term: 'idly', pos: 'adv', arTranslation: 'بلا هدف، بتكاسل' },
+    ],
+    collocations: [
+      { phrase: 'stand idle', arTranslation: 'يبقى بلا عمل / متوقفاً' },
+      { phrase: 'idle capacity', arTranslation: 'طاقة غير مستغلة' },
+      { phrase: 'idle curiosity', arTranslation: 'فضول عابر' },
+    ],
+  },
+  run: {
+    word: 'run',
+    phonetic: '/rʌn/',
+    inflections: ['ran', 'running', 'runs'],
+    exactSenses: [
+      {
+        pos: 'v',
+        enDefinition: 'Move at a speed faster than a walk; operate or execute a program.',
+        arTranslation: 'يركض، يجري، يشغّل برنامجاً، يدير',
+        exampleEn: 'Run the build script before committing.',
+        exampleAr: 'شغّل نص البناء قبل حفظ التغييرات.',
+      },
+      {
+        pos: 'n',
+        enDefinition: 'An act of running; a single execution cycle of software.',
+        arTranslation: 'جولة تشغيل، ركض، مسار',
+      },
+    ],
+    partialMatches: [
+      { term: 'runtime', pos: 'n', arTranslation: 'وقت التشغيل' },
+      { term: 'runner', pos: 'n', arTranslation: 'عدّاء / منفّذ المهام' },
+    ],
+    collocations: [
+      { phrase: 'run locally', arTranslation: 'يعمل محلياً' },
+      { phrase: 'in the long run', arTranslation: 'على المدى الطويل' },
+      { phrase: 'run out of memory', arTranslation: 'نفاد الذاكرة' },
+    ],
+  },
+  hint: {
+    word: 'hint',
+    phonetic: '/hɪnt/',
+    inflections: ['hints', 'hinted', 'hinting'],
+    exactSenses: [
+      {
+        pos: 'n',
+        enDefinition: 'A slight or indirect indication or suggestion; a helpful tip.',
+        arTranslation: 'تلميح، إشارة، نصيحة سريعة',
+        exampleEn: 'Hint offers instant word suggestions as you type.',
+        exampleAr: 'يقدّم Hint اقتراحات فورية للكلمات أثناء الكتابة.',
+      },
+      {
+        pos: 'v',
+        enDefinition: 'Suggest or indicate something indirectly.',
+        arTranslation: 'يلمّح إلى، يشير بشكل غير مباشر',
+      },
+    ],
+    partialMatches: [{ term: 'type hint', pos: 'n', arTranslation: 'تلميح نوع البيانات' }],
+    collocations: [
+      { phrase: 'take a hint', arTranslation: 'يفهم التلميح' },
+      { phrase: 'helpful hint', arTranslation: 'تلميح مفيد' },
+    ],
+  },
+  translate: {
+    word: 'translate',
+    phonetic: '/trænsˈleɪt/',
+    inflections: ['translates', 'translated', 'translating', 'translation'],
+    exactSenses: [
+      {
+        pos: 'v',
+        enDefinition: 'Express the sense of words or text in another language.',
+        arTranslation: 'يترجم، ينقل المعنى إلى لغة أخرى',
+      },
+      {
+        pos: 'v',
+        enDefinition: 'Convert something into a different form or medium.',
+        arTranslation: 'يحوّل إلى صيغة أخرى، يترجم عملياً',
+      },
+    ],
+    partialMatches: [
+      { term: 'translator', pos: 'n', arTranslation: 'مترجم' },
+      { term: 'translation memory', pos: 'n', arTranslation: 'ذاكرة الترجمة' },
+    ],
+    collocations: [
+      { phrase: 'translate accurately', arTranslation: 'يترجم بدقة' },
+      { phrase: 'lost in translation', arTranslation: 'ضاع المعنى في الترجمة' },
+    ],
+  },
+};
+
+const MOCK_ACRONYMS: Record<string, AcronymEntry> = {
+  AI: {
+    acronym: 'AI',
+    meanings: [
+      {
+        domain: 'Technology',
+        domainAr: 'تقنية ومعلوماتية',
+        fullForm: 'Artificial Intelligence',
+        arTranslation: 'الذكاء الاصطناعي',
+        descriptionAr: 'تطوير أنظمة قادرة على أداء مهام تتطلب فهماً بشرياً.',
+      },
+      {
+        domain: 'Medicine',
+        domainAr: 'طب',
+        fullForm: 'Aortic Insufficiency',
+        arTranslation: 'قصور الصمام الأبهري',
+      },
+      {
+        domain: 'Agriculture',
+        domainAr: 'زراعة',
+        fullForm: 'Artificial Insemination',
+        arTranslation: 'التلقيح الاصطناعي',
+      },
+    ],
+  },
+  OS: {
+    acronym: 'OS',
+    meanings: [
+      {
+        domain: 'Technology',
+        domainAr: 'تقنية ومعلوماتية',
+        fullForm: 'Operating System',
+        arTranslation: 'نظام التشغيل',
+        descriptionAr: 'البرنامج الأساسي الذي يدير موارد الحاسب مثل Windows وLinux.',
+      },
+      {
+        domain: 'Medicine',
+        domainAr: 'طب',
+        fullForm: 'Oculus Sinister',
+        arTranslation: 'العين اليسرى',
+      },
+      {
+        domain: 'Business',
+        domainAr: 'أعمال',
+        fullForm: 'Open Source',
+        arTranslation: 'مفتوح المصدر',
+      },
+    ],
+  },
+  PR: {
+    acronym: 'PR',
+    meanings: [
+      {
+        domain: 'Software',
+        domainAr: 'هندسة برمجيات',
+        fullForm: 'Pull Request',
+        arTranslation: 'طلب دمج تعديلات برمجية',
+      },
+      {
+        domain: 'Business',
+        domainAr: 'إعلام وأعمال',
+        fullForm: 'Public Relations',
+        arTranslation: 'العلاقات العامة',
+      },
+      {
+        domain: 'Sports / Gaming',
+        domainAr: 'رياضة',
+        fullForm: 'Personal Record',
+        arTranslation: 'رقم قياسي شخصي',
+      },
+    ],
+  },
+  API: {
+    acronym: 'API',
+    meanings: [
+      {
+        domain: 'Software',
+        domainAr: 'برمجة',
+        fullForm: 'Application Programming Interface',
+        arTranslation: 'واجهة برمجة التطبيقات',
+      },
+    ],
+  },
+  MRI: {
+    acronym: 'MRI',
+    meanings: [
+      {
+        domain: 'Medicine',
+        domainAr: 'طب',
+        fullForm: 'Magnetic Resonance Imaging',
+        arTranslation: 'التصوير بالرنين المغناطيسي',
+      },
+    ],
+  },
+  ASAP: {
+    acronym: 'ASAP',
+    meanings: [
+      {
+        domain: 'Everyday',
+        domainAr: 'عام ويومي',
+        fullForm: 'As Soon As Possible',
+        arTranslation: 'في أقرب وقت ممكن',
+      },
+    ],
+  },
+};
+
+export const MOCK_MODELS: ModelTierInfo[] = [
+  {
+    id: 'mozilla',
+    nameAr: 'Mozilla Bergamot (الأساسي)',
+    nameEn: 'Mozilla Bergamot (Primary)',
+    subtitleAr: 'نموذج لغوي فائق الخفة والسرعة (base-memory en↔ar, intgemm)',
+    subtitleEn: 'Ultra-light fast language model (base-memory en↔ar, intgemm)',
+    sizeLabel: '48.5 MB (en↔ar)',
+    ramLabel: '256 MB RAM',
+    status: 'active',
+    recommended: true,
+    notesAr: 'الخيار الأساسي للترجمة الفورية (Alt + Click) والاستخدام اليومي الخفيف.',
+    notesEn: 'Primary default for instant translation (Alt + Click) and everyday use.',
+  },
+  {
+    id: 'eco',
+    nameAr: 'Eco (OPUS-MT ONNX)',
+    nameEn: 'Eco (OPUS-MT)',
+    subtitleAr: 'نموذج لغوي محلي (en-ar / ar-en) بصيغة ONNX INT8',
+    subtitleEn: 'Local OPUS-MT language model (ONNX INT8)',
+    sizeLabel: '477 MB (en↔ar)',
+    ramLabel: '1 GB RAM',
+    status: 'downloaded',
+    notesAr: 'بديل محلي متين للمصطلحات والتشكيل.',
+    notesEn: 'Solid local alternative for terminology and diacritics.',
+  },
+  {
+    id: 'balanced',
+    nameAr: 'Balanced (NLLB-200)',
+    nameEn: 'Balanced (NLLB-200)',
+    subtitleAr: 'توازن ممتاز بين جودة الترجمة وسرعة المعالجة المحلية (600M)',
+    subtitleEn: 'Great balance between translation quality and local speed (600M)',
+    sizeLabel: '874 MB (en↔ar)',
+    ramLabel: '2 GB RAM',
+    status: 'downloaded',
+    notesAr: 'يدعم الفصحى واللهجات والملفات متوسطة الحجم.',
+    notesEn: 'Handles Modern Standard Arabic, dialects, and medium documents.',
+  },
+  {
+    id: 'pro',
+    nameAr: 'Pro (HY-MT1.5-1.8B)',
+    nameEn: 'Pro (HY-MT1.5-1.8B)',
+    subtitleAr: 'نموذج لغوي متخصص للترجمة الاحترافية (Tencent Q3_K_M GGUF)',
+    subtitleEn: 'Dedicated high-accuracy translation model (Tencent Q3_K_M GGUF)',
+    sizeLabel: '907 MB',
+    ramLabel: '3 GB RAM',
+    status: 'not_downloaded',
+    notesAr: 'يوفر صياغة عربية أدق مع احتفاظ ممتاز بالمصطلحات العلمية والتقنية.',
+    notesEn: 'Sharper Arabic phrasing with strong technical and academic fidelity.',
+  },
+  {
+    id: 'cloud',
+    nameAr: 'Cloud Optional (سحابي اختياري)',
+    nameEn: 'Cloud Optional',
+    subtitleAr: 'اتصال اختياري بمزود خارجي عند تفعيله يدوياً فقط',
+    subtitleEn: 'Optional external provider only when manually enabled',
+    sizeLabel: '0 MB (API)',
+    ramLabel: '—',
+    status: 'not_downloaded',
+    cloudOptional: true,
+    notesAr: 'معطّل افتراضياً للحفاظ على الخصوصية والعمل دون إنترنت.',
+    notesEn: 'Disabled by default for privacy and offline-first use.',
+  },
+];
+
+export const MOCK_HISTORY: HistoryItem[] = [
+  {
+    id: 1,
+    sourceText: 'The server idles at low power overnight.',
+    translatedText: 'يعمل الخادم في وضع الخمول بطاقة منخفضة ليلاً.',
+    sourceLang: 'en',
+    targetLang: 'ar',
+    source: 'pane',
+    engineUsed: 'dictionary_cache',
+    isFavorite: true,
+    createdAt: '2026-12-30T08:15:00Z',
+  },
+  {
+    id: 2,
+    sourceText: 'API',
+    translatedText: 'واجهة برمجة التطبيقات (Application Programming Interface)',
+    sourceLang: 'en',
+    targetLang: 'ar',
+    source: 'popup',
+    engineUsed: 'acronym_fts',
+    isFavorite: true,
+    createdAt: '2026-12-30T07:50:00Z',
+  },
+  {
+    id: 3,
+    sourceText: 'Magnetic Resonance Imaging (MRI) results',
+    translatedText: 'نتائج التصوير بالرنين المغناطيسي (MRI)',
+    sourceLang: 'en',
+    targetLang: 'ar',
+    source: 'ocr',
+    engineUsed: 'windows_ocr',
+    isFavorite: false,
+    createdAt: '2026-12-29T19:22:00Z',
+  },
+  {
+    id: 4,
+    sourceText: 'Privacy Policy — Section 2: Local Processing',
+    translatedText: 'سياسة الخصوصية — القسم 2: المعالجة المحلية',
+    sourceLang: 'en',
+    targetLang: 'ar',
+    source: 'doc',
+    engineUsed: 'doc_preview',
+    isFavorite: false,
+    createdAt: '2026-12-29T14:08:00Z',
+  },
+];
+
+export const MOCK_SUGGESTIONS: SuggestionItem[] = [
+  { index: 1, text: 'كيف حالك', kind: 'segmentation', hint: 'كيفحالك' },
+  { index: 2, text: 'hello world', kind: 'segmentation', hint: 'helloworld' },
+  { index: 3, text: 'translation', kind: 'completion' },
+  { index: 4, text: 'الترجمة الفورية', kind: 'bilingual' },
+  { index: 5, text: 'function', kind: 'code' },
+];
+
+// ---------------------------------------------------------------------------
+// IPC wrappers (calls Tauri backend when available, falls back cleanly)
+// ---------------------------------------------------------------------------
+
+export async function translateText(req: TranslationRequest): Promise<TranslationResult> {
+  if (isTauriRuntime()) {
+    try {
+      const raw = await invoke<{
+        translated_text: string;
+        source_lang: string;
+        target_lang: string;
+        tier_used: string;
+        from_cache: boolean;
+        from_dictionary: boolean;
+        model_installed: boolean;
+        protected_tokens: string[];
+        latency_ms: number;
+        notice?: string | null;
+      }>('translate_text', {
+        req: {
+          text: req.text,
+          source_lang: req.sourceLang === 'auto' ? undefined : req.sourceLang,
+          target_lang: req.targetLang,
+          source_type: req.source ?? 'pane',
+          tier_override: req.tier,
+          use_code_shield: req.codeShield ?? true,
+        },
+      });
+      return {
+        sourceText: req.text,
+        translatedText: raw.translated_text,
+        detectedLang: raw.source_lang === 'ar' ? 'ar' : 'en',
+        targetLang: raw.target_lang === 'en' ? 'en' : 'ar',
+        engineUsed: raw.tier_used,
+        cacheHit: raw.from_cache || raw.from_dictionary,
+        latencyMs: raw.latency_ms,
+        codeShieldCount: raw.protected_tokens?.length ?? 0,
+        glossaryMatches: [],
+        modelLoaded: raw.model_installed,
+        notice: raw.notice ?? undefined,
+      };
+    } catch (err) {
+      console.warn('[Hint IPC] translate_text fallback:', err);
+    }
+  }
+
+  const trimmed = req.text.trim();
+  const hasArabic = /[\u0600-\u06FF]/.test(trimmed);
+  const detectedLang: 'ar' | 'en' =
+    req.sourceLang === 'auto' ? (hasArabic ? 'ar' : 'en') : req.sourceLang;
+
+  const codeMatches = req.codeShield
+    ? trimmed.match(/```[\s\S]*?```|`[^`]+`|https?:\/\/\S+/g) ?? []
+    : [];
+
+  const lower = trimmed.toLowerCase();
+  const upper = trimmed.toUpperCase();
+  if (MOCK_ACRONYMS[upper]) {
+    const first = MOCK_ACRONYMS[upper].meanings[0];
+    return {
+      sourceText: trimmed,
+      translatedText:
+        req.targetLang === 'ar'
+          ? `${first.arTranslation} (${first.fullForm})`
+          : first.fullForm,
+      detectedLang,
+      targetLang: req.targetLang,
+      engineUsed: 'acronym_fts',
+      cacheHit: true,
+      latencyMs: 1.2,
+      codeShieldCount: codeMatches.length,
+      glossaryMatches: [],
+      modelLoaded: false,
+    };
+  }
+
+  if (MOCK_DICTIONARY[lower]) {
+    const first = MOCK_DICTIONARY[lower].exactSenses[0];
+    return {
+      sourceText: trimmed,
+      translatedText:
+        req.targetLang === 'ar' ? first.arTranslation : first.enDefinition,
+      detectedLang,
+      targetLang: req.targetLang,
+      engineUsed: 'dictionary_fts',
+      cacheHit: true,
+      latencyMs: 1.4,
+      codeShieldCount: codeMatches.length,
+      glossaryMatches: [],
+      modelLoaded: false,
+    };
+  }
+
+  return {
+    sourceText: trimmed,
+    translatedText:
+      req.targetLang === 'ar'
+        ? `[وضع القاموس والذاكرة — لا يوجد نموذج لغوي محمّل بعد]\n${trimmed}`
+        : `[Dictionary & Cache mode — no language model loaded yet]\n${trimmed}`,
+    detectedLang,
+    targetLang: req.targetLang,
+    engineUsed: 'no_model_fallback',
+    cacheHit: false,
+    latencyMs: 1.8,
+    codeShieldCount: codeMatches.length,
+    glossaryMatches: /Hint/i.test(trimmed) ? ['Hint'] : [],
+    modelLoaded: false,
+    notice:
+      req.targetLang === 'ar'
+        ? 'لم يتم تحميل نموذج لغوي محلي بعد.'
+        : 'No local language model loaded yet.',
+  };
+}
+
+export async function searchDictionary(
+  query: string,
+  filter: DictionaryFilter = 'all'
+): Promise<DictionarySearchResponse> {
+  if (isTauriRuntime()) {
+    try {
+      const raw = await invoke<{
+        query: string;
+        exact_matches?: Array<{
+          pos: string;
+          entries: Array<{
+            word: string;
+            phonetic?: string;
+            inflections?: string[];
+            en_definition?: string;
+            ar_translation?: string;
+          }>;
+        }>;
+        partial_matches?: Array<{
+          word: string;
+          pos?: string;
+          ar_translation?: string;
+        }>;
+        acronyms?: Array<{
+          domain: string;
+          entries: Array<{
+            acronym: string;
+            full_form: string;
+            ar_translation: string;
+            description?: string;
+          }>;
+        }>;
+      }>('lookup_dictionary', { query, filter });
+
+      const exactGroups = raw.exact_matches ?? [];
+      const firstEntry = exactGroups[0]?.entries?.[0];
+      const dictionaryEntry: DictionaryEntry | null =
+        exactGroups.length > 0 && firstEntry
+          ? {
+              word: firstEntry.word,
+              phonetic: firstEntry.phonetic,
+              inflections: firstEntry.inflections,
+              exactSenses: exactGroups.flatMap((g) =>
+                g.entries.map((e) => ({
+                  pos: g.pos,
+                  enDefinition: e.en_definition ?? '',
+                  arTranslation: e.ar_translation ?? '',
+                }))
+              ),
+              partialMatches: (raw.partial_matches ?? []).map((p) => ({
+                term: p.word,
+                pos: p.pos,
+                arTranslation: p.ar_translation ?? '',
+              })),
+              collocations: [],
+            }
+          : null;
+
+      const acronymGroups = raw.acronyms ?? [];
+      const acronymEntry: AcronymEntry | null =
+        acronymGroups.length > 0
+          ? {
+              acronym: query.trim().toUpperCase(),
+              meanings: acronymGroups.flatMap((g) =>
+                g.entries.map((e) => ({
+                  domain: g.domain,
+                  domainAr: g.domain,
+                  fullForm: e.full_form,
+                  arTranslation: e.ar_translation,
+                  descriptionAr: e.description,
+                }))
+              ),
+            }
+          : null;
+
+      return {
+        query: raw.query,
+        dictionaryEntry,
+        acronymEntry,
+        suggestions: [],
+      };
+    } catch (err) {
+      console.warn('[Hint IPC] lookup_dictionary fallback:', err);
+    }
+  }
+
+  const clean = query.trim();
+  if (!clean) {
+    return { query: '', dictionaryEntry: null, acronymEntry: null, suggestions: [] };
+  }
+
+  const lower = clean.toLowerCase();
+  const upper = clean.toUpperCase();
+
+  const dictionaryEntry =
+    filter !== 'acronyms' ? MOCK_DICTIONARY[lower] ?? null : null;
+  const acronymEntry =
+    filter !== 'dictionary' ? MOCK_ACRONYMS[upper] ?? null : null;
+
+  const suggestions: DictionarySearchResponse['suggestions'] = [];
+  if (filter !== 'acronyms') {
+    Object.values(MOCK_DICTIONARY).forEach((entry) => {
+      if (entry.word.includes(lower) && entry.word !== lower) {
+        suggestions.push({
+          term: entry.word,
+          kind: 'word',
+          previewAr: entry.exactSenses[0]?.arTranslation ?? '',
+        });
+      }
+    });
+  }
+  if (filter !== 'dictionary') {
+    Object.values(MOCK_ACRONYMS).forEach((entry) => {
+      if (entry.acronym.includes(upper) && entry.acronym !== upper) {
+        suggestions.push({
+          term: entry.acronym,
+          kind: 'acronym',
+          previewAr: entry.meanings[0]?.arTranslation ?? '',
+        });
+      }
+    });
+  }
+
+  return { query: clean, dictionaryEntry, acronymEntry, suggestions };
+}
+
+interface RustModelTierInfo {
+  id: string;
+  name: string;
+  name_ar: string;
+  engine_desc: string;
+  size_label: string;
+  recommended_for: string;
+  installed: boolean;
+  is_active: boolean;
+  path?: string | null;
+  file_count: number;
+  size_bytes: number;
+}
+
+function formatBytesMb(bytes: number, fallback: string): string {
+  if (!bytes || bytes <= 0) return fallback;
+  const mb = bytes / (1024 * 1024);
+  return `${mb.toFixed(mb < 100 ? 1 : 0)} MB`;
+}
+
+export async function listModels(): Promise<ModelTierInfo[]> {
+  if (isTauriRuntime()) {
+    try {
+      const raw = await invoke<RustModelTierInfo[]>('list_models');
+      return raw.map((r) => {
+        const mock = MOCK_MODELS.find((m) => m.id === r.id);
+        return {
+          id: (r.id as ModelTierInfo['id']),
+          nameAr: r.name_ar || mock?.nameAr || r.name,
+          nameEn: r.name || mock?.nameEn || r.id,
+          subtitleAr: r.engine_desc || mock?.subtitleAr || '',
+          subtitleEn: r.engine_desc || mock?.subtitleEn || '',
+          sizeLabel: r.installed ? formatBytesMb(r.size_bytes, r.size_label) : r.size_label,
+          ramLabel: mock?.ramLabel ?? '—',
+          status: r.is_active ? 'active' : r.installed ? 'downloaded' : 'not_downloaded',
+          recommended: r.id === 'mozilla',
+          cloudOptional: r.id === 'cloud',
+          notesAr: r.recommended_for || mock?.notesAr || '',
+          notesEn: mock?.notesEn || r.recommended_for || '',
+        };
+      });
+    } catch (err) {
+      console.warn('[Hint IPC] list_models fallback:', err);
+    }
+  }
+  return MOCK_MODELS;
+}
+
+export async function setActiveModel(tierId: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    try {
+      await invoke('set_active_model', { tier_id: tierId });
+      return true;
+    } catch (err) {
+      console.warn('[Hint IPC] set_active_model failed:', err);
+      return false;
+    }
+  }
+  return true;
+}
+
+export async function exportHintmodel(tierId: string, destPath: string): Promise<string | null> {
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<string>('export_hintmodel', {
+        tier_id: tierId,
+        dest_path: destPath,
+      });
+    } catch (err) {
+      console.warn('[Hint IPC] export_hintmodel failed:', err);
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function importHintmodel(srcPath: string): Promise<string | null> {
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<string>('import_hintmodel', { src_path: srcPath });
+    } catch (err) {
+      console.warn('[Hint IPC] import_hintmodel failed:', err);
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function listHistory(): Promise<HistoryItem[]> {
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<HistoryItem[]>('list_history', {});
+    } catch (err) {
+      console.warn('[Hint IPC] list_history fallback:', err);
+    }
+  }
+  return MOCK_HISTORY;
+}
+
+export async function speakText(text: string, lang: 'ar' | 'en'): Promise<boolean> {
+  if (isTauriRuntime()) {
+    try {
+      await invoke('tts_speak', { text, lang });
+      return true;
+    } catch (err) {
+      console.warn('[Hint IPC] tts_speak fallback:', err);
+    }
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = lang === 'ar' ? 'ar-SA' : 'en-US';
+      window.speechSynthesis.speak(utter);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function triggerRegionOcr(rect: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}): Promise<string | null> {
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<string>('ocr_screen_region', rect);
+    } catch (err) {
+      console.warn('[Hint IPC] ocr_screen_region fallback:', err);
+    }
+  }
+  return null;
+}
+
+export async function closeFloatingWindow(label: string): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      await invoke('hide_window', { label });
+    } catch (err) {
+      console.warn('[Hint IPC] hide_window fallback:', err);
+    }
+  }
+}
+
+export async function openMainWindow(_tab?: string): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      await invoke('show_main_window');
+    } catch (err) {
+      console.warn('[Hint IPC] show_main_window fallback:', err);
+    }
+  }
+}
+
+export async function exportDocument(
+  fileName: string,
+  options: DocumentExportFormat
+): Promise<string | null> {
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<string>('export_document', {
+        segments: [],
+        dest_path: `${fileName}.${options.mode}.${options.format}`,
+        mode: options.mode,
+        format: options.format,
+      });
+    } catch (err) {
+      console.warn('[Hint IPC] export_document fallback:', err);
+    }
+  }
+  return `${fileName}.${options.mode}.${options.format}`;
+}
+
+export async function saveKeybinding(
+  action: ShortcutAction,
+  shortcut: string
+): Promise<boolean> {
+  if (isTauriRuntime()) {
+    try {
+      await invoke('update_keybinding', { action_id: action, shortcut });
+      return true;
+    } catch (err) {
+      console.warn('[Hint IPC] update_keybinding fallback:', err);
+    }
+  }
+  return true;
+}
+
+export async function syncGlossary(items: GlossaryEntry[]): Promise<void> {
+  if (isTauriRuntime() && items.length > 0) {
+    try {
+      const latest = items[0];
+      await invoke('upsert_glossary', {
+        term: latest.term,
+        preferred_translation: latest.preferredTranslation,
+        case_sensitive: latest.caseSensitive,
+      });
+    } catch {
+      // ignore in fallback
+    }
+  }
+}
+
+export async function syncAppRules(rules: AppRule[]): Promise<void> {
+  if (isTauriRuntime() && rules.length > 0) {
+    try {
+      const latest = rules[0];
+      await invoke('upsert_app_rule', {
+        process_name: latest.processName,
+        mode: latest.mode,
+      });
+    } catch {
+      // ignore in fallback
+    }
+  }
+}
+
+export async function syncKeybindings(bindings: Keybinding[]): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      for (const b of bindings) {
+        await invoke('update_keybinding', {
+          action_id: b.action,
+          shortcut: b.shortcut,
+        });
+      }
+    } catch {
+      // ignore in fallback
+    }
+  }
+}
+
+export async function getTypingSuggestions(prefix: string): Promise<SuggestionItem[]> {
+  if (isTauriRuntime()) {
+    try {
+      const raw = await invoke<{
+        suggestions: string[];
+        segmented?: boolean;
+        code_detected?: boolean;
+      }>('suggest_typing', { input: prefix });
+      return (raw.suggestions ?? []).map((text, idx) => ({
+        index: idx + 1,
+        text,
+        kind: raw.segmented
+          ? 'segmentation'
+          : raw.code_detected
+          ? 'code'
+          : 'completion',
+      }));
+    } catch {
+      // ignore
+    }
+  }
+  return MOCK_SUGGESTIONS;
+}

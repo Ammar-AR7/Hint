@@ -1,0 +1,665 @@
+﻿import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  BookMarked,
+  Keyboard,
+  Palette,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import { Badge, Button, Card, EmptyState, Input, Switch, cn } from '@/shared/ui';
+import { useAppStore } from '@/store/useAppStore';
+import { getTranslations } from '@/core/i18n';
+import { saveKeybinding, syncAppRules, syncGlossary } from '@/hooks/useHintIpc';
+import type {
+  AccentColor,
+  AppRuleMode,
+  ArabicFontFamily,
+  CodeAwareMode,
+  EnglishFontFamily,
+  ShortcutAction,
+} from '@/types';
+
+type SettingsTab = 'general' | 'shortcuts' | 'typing' | 'glossary';
+
+const ACCENTS: Array<{ id: AccentColor; color: string; labelAr: string; labelEn: string }> = [
+  { id: 'teal', color: '#14b8a6', labelAr: 'فيروزي', labelEn: 'Teal' },
+  { id: 'cyan', color: '#06b6d4', labelAr: 'سماوي بحري', labelEn: 'Cyan' },
+  { id: 'emerald', color: '#10b981', labelAr: 'زمردي', labelEn: 'Emerald' },
+  { id: 'indigo', color: '#6366f1', labelAr: 'نيلي', labelEn: 'Indigo' },
+  { id: 'violet', color: '#8b5cf6', labelAr: 'بنفسجي', labelEn: 'Violet' },
+  { id: 'rose', color: '#f43f5e', labelAr: 'وردي', labelEn: 'Rose' },
+  { id: 'amber', color: '#f59e0b', labelAr: 'كهرماني', labelEn: 'Amber' },
+];
+
+const ARABIC_FONTS: Array<{ id: ArabicFontFamily; label: string }> = [
+  { id: 'Cairo', label: 'Cairo (القاهرة — حديث وواضح)' },
+  { id: 'Tajawal', label: 'Tajawal (تجول — أنيق وخفيف)' },
+  { id: 'IBM Plex Sans Arabic', label: 'IBM Plex Sans Arabic (تقني)' },
+  { id: 'Noto Sans Arabic', label: 'Noto Sans Arabic' },
+  { id: 'Segoe UI', label: 'Segoe UI (ويندوز الافتراضي)' },
+  { id: 'Tahoma', label: 'Tahoma (كلاسيكي)' },
+];
+
+const ENGLISH_FONTS: Array<{ id: EnglishFontFamily; label: string }> = [
+  { id: 'Inter', label: 'Inter (Modern & Clean)' },
+  { id: 'Plus Jakarta Sans', label: 'Plus Jakarta Sans (Sleek)' },
+  { id: 'Segoe UI', label: 'Segoe UI (Windows Native)' },
+  { id: 'Roboto', label: 'Roboto' },
+  { id: 'JetBrains Mono', label: 'JetBrains Mono (Code Style)' },
+  { id: 'system-ui', label: 'System Default' },
+];
+
+export const SettingsView: React.FC = () => {
+  const {
+    language,
+    theme,
+    accentColor,
+    fontSize,
+    arabicFont,
+    englishFont,
+    autostart,
+    keybindings,
+    typing,
+    appRules,
+    glossary,
+    setLanguage,
+    setTheme,
+    setAccentColor,
+    setFontSize,
+    setArabicFont,
+    setEnglishFont,
+    setAutostart,
+    updateKeybinding,
+    resetKeybinding,
+    resetAllKeybindings,
+    updateTyping,
+    updateAppRuleMode,
+    upsertGlossaryEntry,
+    deleteGlossaryEntry,
+    pushToast,
+  } = useAppStore();
+
+  const t = getTranslations(language);
+  const [tab, setTab] = useState<SettingsTab>('general');
+  const [capturingAction, setCapturingAction] = useState<ShortcutAction | null>(null);
+
+  // Glossary form state
+  const [term, setTerm] = useState('');
+  const [preferred, setPreferred] = useState('');
+  const [keepAsIs, setKeepAsIs] = useState(false);
+  const [caseSensitive, setCaseSensitive] = useState(false);
+
+  const tabs: Array<{ id: SettingsTab; icon: React.FC<{ className?: string }>; label: string }> = [
+    { id: 'general', icon: Palette, label: t.settings.tabs.general },
+    { id: 'shortcuts', icon: Keyboard, label: t.settings.tabs.shortcuts },
+    { id: 'typing', icon: Sparkles, label: t.settings.tabs.typing },
+    { id: 'glossary', icon: BookMarked, label: t.settings.tabs.glossary },
+  ];
+
+  const handleShortcutKeyDown = (e: React.KeyboardEvent, action: ShortcutAction) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      setCapturingAction(null);
+      return;
+    }
+    if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
+    const parts: string[] = [];
+    if (e.ctrlKey) parts.push('Ctrl');
+    if (e.altKey) parts.push('Alt');
+    if (e.shiftKey) parts.push('Shift');
+    const keyLabel = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+    parts.push(keyLabel);
+    const combo = parts.join('+');
+    updateKeybinding(action, combo);
+    saveKeybinding(action, combo);
+    setCapturingAction(null);
+    pushToast(combo, 'success');
+  };
+
+  const handleAddGlossary = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanTerm = term.trim();
+    if (!cleanTerm) return;
+    upsertGlossaryEntry({
+      term: cleanTerm,
+      preferredTranslation: keepAsIs ? cleanTerm : preferred.trim() || cleanTerm,
+      keepAsIs,
+      caseSensitive,
+    });
+    syncGlossary(useAppStore.getState().glossary);
+    setTerm('');
+    setPreferred('');
+    setKeepAsIs(false);
+    setCaseSensitive(false);
+    pushToast(cleanTerm, 'success');
+  };
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <h2 className="text-xl font-extrabold">{t.settings.title}</h2>
+        <p className="text-xs text-[var(--muted-text,#64748b)] mt-0.5">
+          {t.settings.subtitle}
+        </p>
+      </div>
+
+      {/* Internal Tabs */}
+      <div className="flex flex-wrap gap-1.5 p-1.5 rounded-2xl border border-[var(--surface-border,#e2e6f0)] bg-[var(--surface-card,#fcfcfe)]">
+        {tabs.map(({ id, icon: Icon, label }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={cn(
+              'flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all',
+              tab === id
+                ? 'bg-[var(--primary-color)] text-[var(--color-primary-foreground)] shadow-sm'
+                : 'text-[var(--muted-text,#64748b)] hover:bg-slate-500/10'
+            )}
+          >
+            <Icon className="w-3.5 h-3.5" />
+            <span>{label}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: General & Appearance */}
+      {tab === 'general' && (
+        <div className="space-y-4">
+          <Card className="p-5 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold">{t.settings.general.language}</h3>
+                <p className="text-xs text-[var(--muted-text,#64748b)]">
+                  {t.settings.general.languageDesc}
+                </p>
+              </div>
+              <div className="flex gap-1.5">
+                <Button
+                  size="sm"
+                  variant={language === 'ar' ? 'primary' : 'outline'}
+                  onClick={() => setLanguage('ar')}
+                >
+                  العربية (RTL)
+                </Button>
+                <Button
+                  size="sm"
+                  variant={language === 'en' ? 'primary' : 'outline'}
+                  onClick={() => setLanguage('en')}
+                >
+                  English (LTR)
+                </Button>
+              </div>
+            </div>
+
+            <div className="border-t border-[var(--surface-border,#e2e6f0)] pt-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold">{t.settings.general.theme}</h3>
+                <p className="text-xs text-[var(--muted-text,#64748b)]">
+                  {t.settings.general.themeDesc}
+                </p>
+              </div>
+              <div className="flex gap-1.5">
+                <Button
+                  size="sm"
+                  variant={theme === 'light' ? 'primary' : 'outline'}
+                  onClick={() => setTheme('light')}
+                >
+                  {t.sidebar.lightMode}
+                </Button>
+                <Button
+                  size="sm"
+                  variant={theme === 'dark' ? 'primary' : 'outline'}
+                  onClick={() => setTheme('dark')}
+                >
+                  {t.sidebar.darkMode}
+                </Button>
+              </div>
+            </div>
+
+            <div className="border-t border-[var(--surface-border,#e2e6f0)] pt-4 space-y-2.5">
+              <h3 className="text-sm font-bold">{t.settings.general.accentColor}</h3>
+              <div className="flex flex-wrap gap-2">
+                {ACCENTS.map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => setAccentColor(a.id)}
+                    className={cn(
+                      'inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all',
+                      accentColor === a.id
+                        ? 'border-[var(--foreground,#0f172a)] ring-2 ring-teal-500/30'
+                        : 'border-[var(--surface-border,#e2e6f0)] hover:bg-slate-500/5'
+                    )}
+                  >
+                    <span
+                      className="w-3.5 h-3.5 rounded-full"
+                      style={{ backgroundColor: a.color }}
+                    />
+                    <span>{language === 'ar' ? a.labelAr : a.labelEn}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="border-t border-[var(--surface-border)] pt-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold">{t.settings.general.fontSize}</h3>
+                <p className="text-xs text-[var(--muted-text)] tabular-nums">
+                  {fontSize} px
+                </p>
+              </div>
+              <input
+                type="range"
+                min={13}
+                max={18}
+                step={1}
+                value={fontSize}
+                onChange={(e) => setFontSize(Number(e.target.value))}
+                className="w-44 accent-[var(--primary-color)]"
+              />
+            </div>
+
+            {/* Independent Arabic & English Font Customization */}
+            <div className="border-t border-[var(--surface-border)] pt-4 space-y-3">
+              <div>
+                <h3 className="text-sm font-bold">
+                  {language === 'ar' ? 'تخصيص الخطوط (عربي وإنجليزي)' : 'Font Customization (Arabic & English)'}
+                </h3>
+                <p className="text-xs text-[var(--muted-text)]">
+                  {language === 'ar'
+                    ? 'اختر خطاً مستقلاً للنصوص العربية وآخر للنصوص الإنجليزية مع معاينة فورية.'
+                    : 'Choose separate fonts for Arabic and English text with a live preview.'}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-[var(--color-title)]">
+                    {language === 'ar' ? 'خط النصوص العربية' : 'Arabic Font'}
+                  </label>
+                  <select
+                    value={arabicFont}
+                    onChange={(e) => setArabicFont(e.target.value as ArabicFontFamily)}
+                    className="w-full h-10 rounded-xl border border-[var(--surface-border)] bg-[var(--background)] px-3 text-sm text-[var(--color-title)] focus:border-[var(--primary-color)] focus:outline-none focus:ring-2 focus:ring-[var(--primary-color)]/25"
+                  >
+                    {ARABIC_FONTS.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-[var(--color-title)]">
+                    {language === 'ar' ? 'خط النصوص الإنجليزية' : 'English Font'}
+                  </label>
+                  <select
+                    value={englishFont}
+                    onChange={(e) => setEnglishFont(e.target.value as EnglishFontFamily)}
+                    className="w-full h-10 rounded-xl border border-[var(--surface-border)] bg-[var(--background)] px-3 text-sm text-[var(--color-title)] focus:border-[var(--primary-color)] focus:outline-none focus:ring-2 focus:ring-[var(--primary-color)]/25"
+                  >
+                    {ENGLISH_FONTS.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Live bilingual font preview */}
+              <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--background)] p-3.5 grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div dir="rtl" className="space-y-1">
+                  <span className="text-[11px] font-semibold text-[var(--muted-text)]">
+                    معاينة الخط العربي ({arabicFont})
+                  </span>
+                  <p className="text-sm font-semibold text-[var(--color-title)] leading-relaxed">
+                    هينت — ترجمة فورية ذكية تعمل دون إنترنت بالكامل.
+                  </p>
+                </div>
+                <div dir="ltr" className="space-y-1 border-t md:border-t-0 md:border-s border-[var(--surface-border)] pt-2 md:pt-0 md:ps-3">
+                  <span className="text-[11px] font-semibold text-[var(--muted-text)]">
+                    English Font Preview ({englishFont})
+                  </span>
+                  <p className="text-sm font-semibold text-[var(--color-title)] leading-relaxed">
+                    Hint — Instant offline translation & smart dictionary.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="border-t border-[var(--surface-border,#e2e6f0)] pt-4">
+              <Switch
+                checked={autostart}
+                onChange={setAutostart}
+                label={t.settings.general.autostart}
+                description={t.settings.general.autostartDesc}
+                className="w-full"
+              />
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 2: Shortcuts */}
+      {tab === 'shortcuts' && (
+        <Card className="p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold">{t.settings.shortcuts.title}</h3>
+              <p className="text-xs text-[var(--muted-text,#64748b)]">
+                {t.settings.shortcuts.desc}
+              </p>
+            </div>
+            <Button size="sm" variant="outline" onClick={resetAllKeybindings}>
+              <RotateCcw className="w-3.5 h-3.5" />
+              {t.common.resetAll}
+            </Button>
+          </div>
+
+          <div className="space-y-2.5">
+            {keybindings.map((kb) => {
+              const isCapturing = capturingAction === kb.action;
+              return (
+                <div
+                  key={kb.action}
+                  className={cn(
+                    'flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border',
+                    kb.conflictWith
+                      ? 'border-amber-500/50 bg-amber-500/5'
+                      : 'border-[var(--surface-border,#e2e6f0)] bg-slate-500/5'
+                  )}
+                >
+                  <div className="space-y-0.5">
+                    <p className="text-sm font-semibold">
+                      {t.settings.shortcuts.actions[kb.action]}
+                    </p>
+                    {kb.conflictWith && (
+                      <p className="text-[11px] text-amber-600 dark:text-amber-400 inline-flex items-center gap-1 font-semibold">
+                        <AlertTriangle className="w-3 h-3" />
+                        {t.settings.shortcuts.conflictWarning}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCapturingAction(isCapturing ? null : kb.action)}
+                      onKeyDown={(e) => isCapturing && handleShortcutKeyDown(e, kb.action)}
+                      className={cn(
+                        'min-w-[140px] px-3 py-1.5 rounded-xl border font-mono text-xs font-bold text-center transition-colors focus:outline-none focus:ring-2 focus:ring-teal-500/40',
+                        isCapturing
+                          ? 'border-[var(--primary-color,#0d9488)] bg-teal-500/10 text-[var(--primary-color,#0d9488)]'
+                          : 'border-[var(--surface-border,#e2e6f0)] bg-[var(--surface-card,#fcfcfe)]'
+                      )}
+                    >
+                      {isCapturing ? t.settings.shortcuts.pressKeys : kb.shortcut}
+                    </button>
+
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        resetKeybinding(kb.action);
+                        saveKeybinding(kb.action, kb.defaultShortcut);
+                      }}
+                      title={t.common.reset}
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
+      {/* TAB 3: Typing Assistant & App Rules */}
+      {tab === 'typing' && (
+        <div className="space-y-4">
+          <Card className="p-5 space-y-5">
+            <Switch
+              checked={typing.enabled}
+              onChange={(checked) => updateTyping({ enabled: checked })}
+              label={t.settings.typing.enableTitle}
+              description={t.settings.typing.enableDesc}
+              className="w-full"
+            />
+
+            <div className="border-t border-[var(--surface-border,#e2e6f0)] pt-4">
+              <Switch
+                checked={typing.wordSegmentation}
+                onChange={(checked) => updateTyping({ wordSegmentation: checked })}
+                label={t.settings.typing.segmentationTitle}
+                description={t.settings.typing.segmentationDesc}
+                className="w-full"
+              />
+            </div>
+
+            <div className="border-t border-[var(--surface-border,#e2e6f0)] pt-4 space-y-2.5">
+              <h3 className="text-sm font-bold">{t.settings.typing.codeAwareTitle}</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {(
+                  [
+                    [
+                      'auto_pause',
+                      t.settings.typing.autoPause,
+                      t.settings.typing.autoPauseDesc,
+                    ],
+                    [
+                      'code_keywords_only',
+                      t.settings.typing.codeKeywordsOnly,
+                      t.settings.typing.codeKeywordsOnlyDesc,
+                    ],
+                  ] as Array<[CodeAwareMode, string, string]>
+                ).map(([mode, title, desc]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => updateTyping({ codeAwareMode: mode })}
+                    className={cn(
+                      'p-3.5 rounded-xl border text-start space-y-1 transition-all',
+                      typing.codeAwareMode === mode
+                        ? 'border-[var(--primary-color,#0d9488)] bg-[var(--primary-soft,rgba(20,184,166,0.12))]'
+                        : 'border-[var(--surface-border,#e2e6f0)] hover:bg-slate-500/5'
+                    )}
+                  >
+                    <p className="text-xs font-bold">{title}</p>
+                    <p className="text-[11px] text-[var(--muted-text,#64748b)] leading-relaxed">
+                      {desc}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </Card>
+
+          <Card className="p-5 space-y-3">
+            <div>
+              <h3 className="text-sm font-bold">{t.settings.typing.appRulesTitle}</h3>
+              <p className="text-xs text-[var(--muted-text,#64748b)]">
+                {t.settings.typing.appRulesDesc}
+              </p>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--surface-border,#e2e6f0)] text-[var(--muted-text,#64748b)]">
+                    <th className="py-2 text-start font-semibold">
+                      {t.settings.typing.appColumn}
+                    </th>
+                    <th className="py-2 text-start font-semibold">
+                      {t.settings.typing.processColumn}
+                    </th>
+                    <th className="py-2 text-end font-semibold">
+                      {t.settings.typing.modeColumn}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {appRules.map((rule) => (
+                    <tr
+                      key={rule.id}
+                      className="border-b border-[var(--surface-border,#e2e6f0)]/60 last:border-b-0"
+                    >
+                      <td className="py-2.5 font-semibold">{rule.displayName}</td>
+                      <td dir="ltr" className="py-2.5 font-mono text-[var(--muted-text,#64748b)] text-start">
+                        {rule.processName}
+                      </td>
+                      <td className="py-2.5 text-end">
+                        <div className="inline-flex rounded-lg border border-[var(--surface-border,#e2e6f0)] overflow-hidden">
+                          {(
+                            [
+                              ['allow', t.settings.typing.allow],
+                              ['code_only', t.settings.typing.codeOnly],
+                              ['block', t.settings.typing.block],
+                            ] as Array<[AppRuleMode, string]>
+                          ).map(([mode, label]) => (
+                            <button
+                              key={mode}
+                              type="button"
+                              onClick={() => {
+                                updateAppRuleMode(rule.id, mode);
+                                syncAppRules(useAppStore.getState().appRules);
+                              }}
+                              className={cn(
+                                'px-2.5 py-1 text-[11px] font-semibold transition-colors',
+                                rule.mode === mode
+                                  ? mode === 'allow'
+                                    ? 'bg-emerald-500 text-white'
+                                    : mode === 'block'
+                                    ? 'bg-rose-500 text-white'
+                                    : 'bg-teal-500 text-white'
+                                  : 'hover:bg-slate-500/10'
+                              )}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 4: Personal Glossary */}
+      {tab === 'glossary' && (
+        <div className="space-y-4">
+          <Card className="p-5 space-y-4">
+            <div>
+              <h3 className="text-sm font-bold">{t.settings.glossary.title}</h3>
+              <p className="text-xs text-[var(--muted-text,#64748b)]">
+                {t.settings.glossary.desc}
+              </p>
+            </div>
+
+            <form
+              onSubmit={handleAddGlossary}
+              className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+            >
+              <div className="md:col-span-4">
+                <Input
+                  label={t.settings.glossary.termLabel}
+                  value={term}
+                  onChange={(e) => setTerm(e.target.value)}
+                  placeholder="Code Shield"
+                />
+              </div>
+              <div className="md:col-span-4">
+                <Input
+                  label={t.settings.glossary.preferredLabel}
+                  value={preferred}
+                  onChange={(e) => setPreferred(e.target.value)}
+                  disabled={keepAsIs}
+                  placeholder="درع الكود"
+                />
+              </div>
+              <div className="md:col-span-4 flex flex-wrap items-center justify-between gap-2 pb-1">
+                <div className="flex flex-col gap-1">
+                  <label className="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={keepAsIs}
+                      onChange={(e) => setKeepAsIs(e.target.checked)}
+                    />
+                    {t.settings.glossary.keepAsIsLabel}
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={caseSensitive}
+                      onChange={(e) => setCaseSensitive(e.target.checked)}
+                    />
+                    {t.settings.glossary.caseSensitiveLabel}
+                  </label>
+                </div>
+                <Button type="submit" size="sm" disabled={!term.trim()}>
+                  <Plus className="w-3.5 h-3.5" />
+                  {t.settings.glossary.addTerm}
+                </Button>
+              </div>
+            </form>
+          </Card>
+
+          {glossary.length === 0 ? (
+            <EmptyState
+              icon={BookMarked}
+              title={t.settings.glossary.emptyTitle}
+              description={t.settings.glossary.emptyDesc}
+            />
+          ) : (
+            <div className="space-y-2">
+              {glossary.map((entry) => (
+                <Card
+                  key={entry.id}
+                  className="p-3.5 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="flex flex-wrap items-center gap-2.5 text-sm">
+                    <span dir="auto" className="font-bold">
+                      {entry.term}
+                    </span>
+                    <span className="text-[var(--muted-text,#64748b)]">→</span>
+                    <span dir="auto" className="text-[var(--primary-color)] font-semibold">
+                      {entry.preferredTranslation}
+                    </span>
+                    {entry.keepAsIs && (
+                      <Badge variant="neutral">{t.settings.glossary.keepAsIsLabel}</Badge>
+                    )}
+                    {entry.caseSensitive && (
+                      <Badge variant="warning">{t.settings.glossary.caseSensitiveLabel}</Badge>
+                    )}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      deleteGlossaryEntry(entry.id);
+                      syncGlossary(useAppStore.getState().glossary);
+                    }}
+                    className="hover:text-rose-500"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </Button>
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,145 @@
+﻿import React, { useEffect, useState } from 'react';
+import {
+  Copy,
+  Maximize2,
+  Sparkles,
+  Star,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { Badge, Button, cn } from '@/shared/ui';
+import { useAppStore } from '@/store/useAppStore';
+import { getTranslations } from '@/core/i18n';
+import {
+  closeFloatingWindow,
+  openMainWindow,
+  searchDictionary,
+  speakText,
+  translateText,
+} from '@/hooks/useHintIpc';
+
+export const TranslationPopup: React.FC = () => {
+  const { language, pushToast } = useAppStore();
+  const t = getTranslations(language);
+
+  const [query, setQuery] = useState('idle');
+  const [translation, setTranslation] = useState('خامل، عاطل، غير نشط، في وضع السكون');
+  const [phonetic, setPhonetic] = useState('/ˈaɪ.dəl/');
+  const [badgeLabel, setBadgeLabel] = useState('[adj]');
+  const [isFav, setIsFav] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get('q');
+    if (!q) return;
+    setQuery(q);
+    (async () => {
+      const dict = await searchDictionary(q, 'all');
+      if (dict.acronymEntry) {
+        const first = dict.acronymEntry.meanings[0];
+        setTranslation(`${first.arTranslation} (${first.fullForm})`);
+        setBadgeLabel(first.domainAr);
+        setPhonetic('');
+        return;
+      }
+      if (dict.dictionaryEntry) {
+        const first = dict.dictionaryEntry.exactSenses[0];
+        setTranslation(first.arTranslation);
+        setBadgeLabel(`[${first.pos}]`);
+        setPhonetic(dict.dictionaryEntry.phonetic ?? '');
+        return;
+      }
+      const res = await translateText({
+        text: q,
+        sourceLang: 'auto',
+        targetLang: 'ar',
+        source: 'popup',
+      });
+      setTranslation(res.translatedText);
+      setBadgeLabel(res.engineUsed);
+      setPhonetic('');
+    })();
+  }, []);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(translation);
+      pushToast(t.common.copied, 'success');
+    } catch {
+      // ignore
+    }
+  };
+
+  return (
+    <div
+      dir={language === 'ar' ? 'rtl' : 'ltr'}
+      className="w-screen h-screen p-2 flex items-start justify-center bg-transparent"
+    >
+      <div className="w-full max-w-[380px] rounded-2xl border border-[var(--surface-border,#e2e6f0)] bg-[var(--surface-card,#fcfcfe)]/95 backdrop-blur-xl shadow-2xl p-3.5 space-y-2.5 text-[var(--foreground,#0f172a)]">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-[var(--primary-color,#0d9488)]" />
+            <span className="text-[11px] font-bold text-[var(--muted-text,#64748b)]">
+              {t.floating.popupTitle}
+            </span>
+          </div>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => openMainWindow('translator')}
+              title={t.floating.expandMain}
+              className="p-1 rounded-lg hover:bg-slate-500/10 text-[var(--muted-text,#64748b)]"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => closeFloatingWindow('translation-popup')}
+              title={t.common.close}
+              className="p-1 rounded-lg hover:bg-slate-500/10 text-[var(--muted-text,#64748b)]"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Source word */}
+        <div className="flex flex-wrap items-center gap-2">
+          <span dir="auto" className="text-base font-extrabold">
+            {query}
+          </span>
+          {phonetic && (
+            <span dir="ltr" className="text-xs font-mono text-[var(--muted-text,#64748b)]">
+              {phonetic}
+            </span>
+          )}
+          <Badge variant="primary">{badgeLabel}</Badge>
+        </div>
+
+        {/* Result */}
+        <p dir="auto" className="text-sm leading-relaxed select-text">
+          {translation}
+        </p>
+
+        {/* Actions */}
+        <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-[var(--surface-border,#e2e6f0)]">
+          <Button size="sm" variant="ghost" onClick={() => speakText(query, 'en')}>
+            <Volume2 className="w-3.5 h-3.5" />
+          </Button>
+          <Button size="sm" variant="ghost" onClick={handleCopy}>
+            <Copy className="w-3.5 h-3.5" />
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setIsFav(!isFav)}>
+            <Star
+              className={cn(
+                'w-3.5 h-3.5',
+                isFav && 'fill-amber-400 text-amber-400'
+              )}
+            />
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+};
