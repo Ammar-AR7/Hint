@@ -31,7 +31,7 @@ export const SuggestionBar: React.FC = () => {
       dir={language === 'ar' ? 'rtl' : 'ltr'}
       className="w-screen h-screen flex items-center justify-center px-2 bg-transparent"
     >
-      <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--surface-border,#E5E0D5)] bg-[var(--surface-card,#FFFFFF)]/95 backdrop-blur-xl shadow-xl text-[var(--foreground,#1F2933)] max-w-full overflow-x-auto">
+      <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl text-[var(--text-primary)] max-w-full overflow-x-auto">
         {hasCode && (
           <span
             title={t.floating.codeAwareBadge}

@@ -91,15 +91,28 @@ export const TranslationPopup: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        void closeFloatingWindow('translation-popup');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   return (
     <div
       dir={language === 'ar' ? 'rtl' : 'ltr'}
       className="w-screen h-screen p-2 flex items-start justify-center bg-transparent"
     >
-      <div className="w-full max-w-[380px] rounded-2xl border border-[var(--surface-border,#E5E0D5)] bg-[var(--surface-card,#FFFFFF)]/95 backdrop-blur-xl shadow-2xl p-3.5 space-y-2.5 text-[var(--foreground,#1F2933)]">
-        {/* Header */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
+      <div className="w-full max-w-[380px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl p-3.5 space-y-2.5 text-[var(--text-primary)]">
+        {/* Draggable Header */}
+        <div
+          data-tauri-drag-region
+          className="flex items-center justify-between gap-2 cursor-move select-none"
+        >
+          <div data-tauri-drag-region className="flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5 text-[var(--primary-color,#2B4C6F)]" />
             <span className="text-[11px] font-bold text-[var(--muted-text,#52606D)]">
               {t.floating.popupTitle}
