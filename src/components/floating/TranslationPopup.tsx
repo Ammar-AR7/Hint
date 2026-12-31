@@ -91,10 +91,26 @@ export const TranslationPopup: React.FC = () => {
     }
   };
 
+  const handleClose = async () => {
+    try {
+      await closeFloatingWindow('translation-popup');
+    } catch {
+      // fallback
+    }
+    if (isTauriRuntime()) {
+      try {
+        const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+        await getCurrentWebviewWindow().hide();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        void closeFloatingWindow('translation-popup');
+        void handleClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -129,9 +145,10 @@ export const TranslationPopup: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => closeFloatingWindow('translation-popup')}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => void handleClose()}
               title={t.common.close}
-              className="p-1 rounded-lg hover:bg-slate-500/10 text-[var(--muted-text,#52606D)]"
+              className="p-1 rounded-lg hover:bg-slate-500/10 text-[var(--muted-text,#52606D)] cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>

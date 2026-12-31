@@ -476,20 +476,27 @@ mod win_hotkeys {
     fn handle_hotkey_pressed(app: &AppHandle, id: i32) {
         match id {
             ID_INSTANT_TRANSLATE => {
-                window_mgr::show_translation_popup_at_cursor(app, None, None);
                 let app_clone = app.clone();
                 std::thread::spawn(move || {
-                    // Trigger Ctrl+C so highlighted text in any app is captured automatically
+                    // Capture selected text FIRST via clean Ctrl+C before showing popup
                     send_ctrl_c();
-                    std::thread::sleep(std::time::Duration::from_millis(90));
-                    let out = std::process::Command::new("powershell")
-                        .args(["-NoProfile", "-Command", "Get-Clipboard -Raw"])
-                        .output();
+                    std::thread::sleep(std::time::Duration::from_millis(160));
+                    let mut ps = std::process::Command::new("powershell");
+                    ps.args(["-NoProfile", "-Command", "Get-Clipboard -Raw"]);
+                    #[cfg(target_os = "windows")]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        ps.creation_flags(0x0800_0000);
+                    }
+                    let out = ps.output();
                     let text = out
                         .ok()
                         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                         .unwrap_or_default();
+
+                    window_mgr::show_translation_popup_at_cursor(&app_clone, None, None);
                     if !text.is_empty() {
+                        std::thread::sleep(std::time::Duration::from_millis(80));
                         let _ = app_clone.emit(
                             "hint://instant-translate-text",
                             serde_json::json!({ "text": text }),
