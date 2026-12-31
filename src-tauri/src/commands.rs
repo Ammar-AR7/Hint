@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::db::{AppRuleEntry, GlossaryEntry, HistoryItem, KeybindingEntry};
@@ -95,11 +95,16 @@ pub fn set_app_setting(
 // --- Translation & Dictionary ---
 
 #[tauri::command]
-pub fn translate_text(
-    state: State<'_, AppState>,
+pub async fn translate_text(
+    app: AppHandle,
     req: TranslateRequest,
 ) -> Result<TranslateResponse, String> {
-    translator::translate_text(&state.db, &req)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        translator::translate_text(&state.db, &req)
+    })
+    .await
+    .map_err(|e| format!("Translation task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -283,12 +288,17 @@ pub fn extract_document(path: String) -> Result<DocumentPreview, String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn translate_document(
-    state: State<'_, AppState>,
+pub async fn translate_document(
+    app: AppHandle,
     path: String,
     target_lang: String,
 ) -> Result<DocumentPreview, String> {
-    documents::translate_document(&state.db, &path, &target_lang)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        documents::translate_document(&state.db, &path, &target_lang)
+    })
+    .await
+    .map_err(|e| format!("Document translation task failed: {e}"))?
 }
 
 #[tauri::command(rename_all = "snake_case")]

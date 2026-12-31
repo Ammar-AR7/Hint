@@ -219,6 +219,70 @@ export const PdfSideBySide: React.FC = () => {
     );
   };
 
+  const loadLocalPath = async (path: string) => {
+    setLoading(true);
+    setIsSample(false);
+    try {
+      const name = path.split(/[\\/]/).pop() || path;
+      const ext = name.split('.').pop()?.toLowerCase() || '';
+      setFileName(name);
+      setFileType(ext);
+      setPageIdx(0);
+
+      if (ext === 'pdf') {
+        const bytes = await readDocumentBytes(path);
+        if (bytes) {
+          const copy = new Uint8Array(bytes.byteLength);
+          copy.set(bytes);
+          const blob = new Blob([copy], { type: 'application/pdf' });
+          replacePdfUrl(URL.createObjectURL(blob));
+        } else {
+          replacePdfUrl(null);
+        }
+        const preview = await extractDocument(path);
+        setSegments(preview?.segments ?? [{ index: 1, original: name, translated: '' }]);
+        setNotice(
+          preview?.notice ??
+            (language === 'ar'
+              ? 'تم عرض ملف PDF في العارض الأصلي. ملاحظة: استخراج نص PDF التلقائي للترجمة يحتاج لمحرك PDF/OCR عند تفعيله.'
+              : 'PDF loaded in native viewer. Automatic PDF text extraction requires the OCR/PDF parser engine.')
+        );
+      } else {
+        replacePdfUrl(null);
+        const translated = await translateDocument(path, language === 'ar' ? 'ar' : 'en');
+        if (translated) {
+          setSegments(translated.segments);
+          setNotice(translated.notice ?? null);
+        } else {
+          const extracted = await extractDocument(path);
+          setSegments(extracted?.segments ?? []);
+          setNotice(extracted?.notice ?? null);
+        }
+      }
+      pushToast(name, 'success');
+    } catch (err) {
+      pushToast(String(err), 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const onNativeDrop = (ev: Event) => {
+      if (useAppStore.getState().activeTab !== 'pdf') return;
+      const detail = (ev as CustomEvent<{ paths: string[] }>).detail;
+      const p = detail?.paths?.[0];
+      if (!p) return;
+      const ext = p.split('.').pop()?.toLowerCase() ?? '';
+      if (['pdf', 'docx', 'pptx', 'txt', 'md'].includes(ext)) {
+        void loadLocalPath(p);
+      }
+    };
+    window.addEventListener('hint-native-file-drop', onNativeDrop);
+    return () => window.removeEventListener('hint-native-file-drop', onNativeDrop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [language]);
+
   const handleOpenFile = async () => {
     if (isTauriRuntime()) {
       try {
@@ -230,51 +294,9 @@ export const PdfSideBySide: React.FC = () => {
           ],
         });
         if (!selected || Array.isArray(selected)) return;
-
-        setLoading(true);
-        setIsSample(false);
-        const path = selected;
-        const name = path.split(/[\\/]/).pop() || path;
-        const ext = name.split('.').pop()?.toLowerCase() || '';
-        setFileName(name);
-        setFileType(ext);
-        setPageIdx(0);
-
-        if (ext === 'pdf') {
-          const bytes = await readDocumentBytes(path);
-          if (bytes) {
-            const copy = new Uint8Array(bytes.byteLength);
-            copy.set(bytes);
-            const blob = new Blob([copy], { type: 'application/pdf' });
-            replacePdfUrl(URL.createObjectURL(blob));
-          } else {
-            replacePdfUrl(null);
-          }
-          const preview = await extractDocument(path);
-          setSegments(preview?.segments ?? [{ index: 1, original: name, translated: '' }]);
-          setNotice(
-            preview?.notice ??
-              (language === 'ar'
-                ? 'تم عرض ملف PDF في العارض الأصلي. ملاحظة: استخراج نص PDF التلقائي للترجمة يحتاج لمحرك PDF/OCR عند تفعيله.'
-                : 'PDF loaded in native viewer. Automatic PDF text extraction requires the OCR/PDF parser engine.')
-          );
-        } else {
-          replacePdfUrl(null);
-          const translated = await translateDocument(path, language === 'ar' ? 'ar' : 'en');
-          if (translated) {
-            setSegments(translated.segments);
-            setNotice(translated.notice ?? null);
-          } else {
-            const extracted = await extractDocument(path);
-            setSegments(extracted?.segments ?? []);
-            setNotice(extracted?.notice ?? null);
-          }
-        }
-        pushToast(name, 'success');
+        await loadLocalPath(selected);
       } catch (err) {
         pushToast(String(err), 'error');
-      } finally {
-        setLoading(false);
       }
       return;
     }

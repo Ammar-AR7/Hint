@@ -125,6 +125,37 @@ export const TranslatorPane: React.FC = () => {
     }, 550);
   };
 
+  useEffect(() => {
+    const onNativeDrop = (ev: Event) => {
+      if (useAppStore.getState().activeTab !== 'translator') return;
+      const detail = (ev as CustomEvent<{ paths: string[] }>).detail;
+      const p = detail?.paths?.[0];
+      if (!p) return;
+      const name = p.split(/[\\/]/).pop() || p;
+      const ext = name.split('.').pop()?.toLowerCase() ?? '';
+      if (['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
+        pushToast(t.translator.ocrFromPaste, 'info');
+        setInputText(`[OCR] ${name}`);
+        return;
+      }
+      if (!ACCEPTED_EXT.includes(ext)) {
+        pushToast(`${name}: ${t.translator.dropHint}`, 'warning');
+        return;
+      }
+      setActiveFile({ name, progress: 100 });
+      pushToast(name, 'success');
+      if (ext === 'pdf' || ext === 'docx' || ext === 'pptx') {
+        setActiveTab('pdf');
+        window.setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('hint-native-file-drop', { detail: { paths: [p] } }));
+        }, 50);
+      }
+    };
+    window.addEventListener('hint-native-file-drop', onNativeDrop);
+    return () => window.removeEventListener('hint-native-file-drop', onNativeDrop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);

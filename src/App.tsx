@@ -10,7 +10,7 @@ import { TranslationPopup } from '@/components/floating/TranslationPopup';
 import { SuggestionBar } from '@/components/floating/SuggestionBar';
 import { RegionCapture } from '@/components/floating/RegionCapture';
 import { initDomPreferences, useAppStore } from '@/store/useAppStore';
-import { listHistory, listKeybindings } from '@/hooks/useHintIpc';
+import { isTauriRuntime, listHistory, listKeybindings } from '@/hooks/useHintIpc';
 import type { FloatingView, ShortcutAction } from '@/types';
 
 interface ErrorBoundaryState {
@@ -203,6 +203,30 @@ export const App: React.FC = () => {
     }
   }, [view, history.length, setHistory]);
 
+  useEffect(() => {
+    if (view !== 'main' || !isTauriRuntime()) return;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+        unlisten = await getCurrentWebviewWindow().onDragDropEvent((event) => {
+          if (event.payload.type === 'drop' && event.payload.paths.length > 0) {
+            window.dispatchEvent(
+              new CustomEvent('hint-native-file-drop', {
+                detail: { paths: event.payload.paths },
+              })
+            );
+          }
+        });
+      } catch {
+        // ignore if webview drag-drop API unavailable
+      }
+    })();
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [view]);
+
   if (view === 'translation-popup') {
     return <TranslationPopup />;
   }
@@ -216,12 +240,24 @@ export const App: React.FC = () => {
   return (
     <AppShell>
       <ViewErrorBoundary resetKey={activeTab}>
-        {activeTab === 'translator' && <TranslatorPane />}
-        {activeTab === 'dictionary' && <DictionaryView />}
-        {activeTab === 'pdf' && <PdfSideBySide />}
-        {activeTab === 'history' && <HistoryView />}
-        {activeTab === 'models' && <ModelManager />}
-        {activeTab === 'settings' && <SettingsView />}
+        <div className={activeTab === 'translator' ? 'block' : 'hidden'}>
+          <TranslatorPane />
+        </div>
+        <div className={activeTab === 'dictionary' ? 'block' : 'hidden'}>
+          <DictionaryView />
+        </div>
+        <div className={activeTab === 'pdf' ? 'block' : 'hidden'}>
+          <PdfSideBySide />
+        </div>
+        <div className={activeTab === 'history' ? 'block' : 'hidden'}>
+          <HistoryView />
+        </div>
+        <div className={activeTab === 'models' ? 'block' : 'hidden'}>
+          <ModelManager />
+        </div>
+        <div className={activeTab === 'settings' ? 'block' : 'hidden'}>
+          <SettingsView />
+        </div>
       </ViewErrorBoundary>
     </AppShell>
   );
