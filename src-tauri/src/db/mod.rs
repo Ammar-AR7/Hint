@@ -166,6 +166,8 @@ impl Database {
                 .unwrap_or(0);
             if dict_count == 0 {
                 seed_dictionary(conn)?;
+            } else {
+                ensure_extra_greetings(conn)?;
             }
 
             let acr_count: i64 = conn
@@ -643,7 +645,13 @@ fn seed_dictionary(conn: &Connection) -> Result<(), String> {
         ("set", "/set/", "sets, setting", "v", "to put or place in a specified position; to configure", "يضبط، يعيّن، يضع، يهيّئ", "0"),
         ("set", "/set/", "sets", "n", "a collection of related items; a mathematical collection", "مجموعة، طقم", "0"),
         // Arabic entries for bidirectional lookup
-        ("مرحبا", "", "", "interj", "a greeting used to welcome someone", "hello, welcome, hi", "0"),
+        ("مرحبا", "", "ترحيب", "interj", "a greeting used to welcome someone", "hello, welcome, hi", "0"),
+        ("هلا", "", "أهلاً، يا هلا", "interj", "an informal Arabic greeting", "hi, hello, welcome", "0"),
+        ("أهلا", "", "أهلاً وسهلاً", "interj", "a friendly Arabic greeting", "welcome, hello", "0"),
+        ("شكرا", "", "شكراً جزيلاً", "interj", "an expression of gratitude", "thank you, thanks", "0"),
+        ("صباح الخير", "", "", "phrase", "a morning greeting", "good morning", "1"),
+        ("مساء الخير", "", "", "phrase", "an evening greeting", "good evening", "1"),
+        ("السلام عليكم", "", "", "phrase", "a traditional Arabic greeting meaning peace be upon you", "peace be upon you, hello", "1"),
         ("خامل", "", "خمول", "adj", "inactive, lazy, or idle", "idle, inactive, sluggish", "0"),
         ("ترجمة", "", "ترجمات", "n", "rendering text from one language into another", "translation", "0"),
         ("تلميح", "", "تلميحات", "n", "an indirect indication or tip", "hint, clue, tip", "0"),
@@ -658,6 +666,35 @@ fn seed_dictionary(conn: &Connection) -> Result<(), String> {
             params![word, phonetics, inflections, pos, en_def, ar_tr, is_phrase],
         )
         .map_err(|e| format!("Failed seeding dictionary entry: {e}"))?;
+    }
+    Ok(())
+}
+
+fn ensure_extra_greetings(conn: &Connection) -> Result<(), String> {
+    let extras: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
+        ("هلا", "", "أهلاً، يا هلا", "interj", "an informal Arabic greeting", "hi, hello, welcome", "0"),
+        ("أهلا", "", "أهلاً وسهلاً", "interj", "a friendly Arabic greeting", "welcome, hello", "0"),
+        ("شكرا", "", "شكراً جزيلاً", "interj", "an expression of gratitude", "thank you, thanks", "0"),
+        ("صباح الخير", "", "", "phrase", "a morning greeting", "good morning", "1"),
+        ("مساء الخير", "", "", "phrase", "an evening greeting", "good evening", "1"),
+        ("السلام عليكم", "", "", "phrase", "a traditional Arabic greeting meaning peace be upon you", "peace be upon you, hello", "1"),
+    ];
+    for (word, phonetics, inflections, pos, en_def, ar_tr, is_phrase) in extras {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM dictionary_fts WHERE word = ?1",
+                params![word],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if exists == 0 {
+            conn.execute(
+                "INSERT INTO dictionary_fts (word, phonetics, inflections, pos, en_definition, ar_translation, is_phrase)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![word, phonetics, inflections, pos, en_def, ar_tr, is_phrase],
+            )
+            .map_err(|e| format!("Failed inserting extra dictionary greeting: {e}"))?;
+        }
     }
     Ok(())
 }

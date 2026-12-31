@@ -385,7 +385,7 @@ export async function translateText(req: TranslationRequest): Promise<Translatio
         from_cache: boolean;
         from_dictionary: boolean;
         model_installed: boolean;
-        protected_tokens: string[];
+        protected_tokens: number | string[];
         latency_ms: number;
         notice?: string | null;
       }>('translate_text', {
@@ -398,6 +398,11 @@ export async function translateText(req: TranslationRequest): Promise<Translatio
           use_code_shield: req.codeShield ?? true,
         },
       });
+      const shieldCount = Array.isArray(raw.protected_tokens)
+        ? raw.protected_tokens.length
+        : typeof raw.protected_tokens === 'number'
+          ? raw.protected_tokens
+          : 0;
       return {
         sourceText: req.text,
         translatedText: raw.translated_text,
@@ -406,7 +411,7 @@ export async function translateText(req: TranslationRequest): Promise<Translatio
         engineUsed: raw.tier_used,
         cacheHit: raw.from_cache || raw.from_dictionary,
         latencyMs: raw.latency_ms,
-        codeShieldCount: raw.protected_tokens?.length ?? 0,
+        codeShieldCount: shieldCount,
         glossaryMatches: [],
         modelLoaded: raw.model_installed,
         notice: raw.notice ?? undefined,
@@ -484,6 +489,25 @@ export async function translateText(req: TranslationRequest): Promise<Translatio
   };
 }
 
+const DOMAIN_LABELS_AR: Record<string, string> = {
+  tech: 'تقنية ومعلوماتية',
+  medical: 'طب وصحة',
+  politics: 'سياسة واقتصاد',
+  business: 'أعمال وإدارة',
+  general: 'عام ويومي',
+};
+
+function parseInflections(raw?: string | string[] | null): string[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw.map((s) => String(s).trim()).filter(Boolean);
+  }
+  return String(raw)
+    .split(/[,،;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 export async function searchDictionary(
   query: string,
   filter: DictionaryFilter = 'all'
@@ -497,7 +521,8 @@ export async function searchDictionary(
           entries: Array<{
             word: string;
             phonetic?: string;
-            inflections?: string[];
+            phonetics?: string;
+            inflections?: string | string[];
             en_definition?: string;
             ar_translation?: string;
           }>;
@@ -512,7 +537,8 @@ export async function searchDictionary(
           entries: Array<{
             acronym: string;
             full_form: string;
-            ar_translation: string;
+            ar_meaning?: string;
+            ar_translation?: string;
             description?: string;
           }>;
         }>;
@@ -520,24 +546,26 @@ export async function searchDictionary(
 
       const exactGroups = raw.exact_matches ?? [];
       const firstEntry = exactGroups[0]?.entries?.[0];
+      const partialMatches = (raw.partial_matches ?? []).map((p) => ({
+        term: p.word,
+        pos: p.pos,
+        arTranslation: p.ar_translation ?? '',
+      }));
+
       const dictionaryEntry: DictionaryEntry | null =
         exactGroups.length > 0 && firstEntry
           ? {
               word: firstEntry.word,
-              phonetic: firstEntry.phonetic,
-              inflections: firstEntry.inflections,
+              phonetic: firstEntry.phonetics || firstEntry.phonetic || undefined,
+              inflections: parseInflections(firstEntry.inflections),
               exactSenses: exactGroups.flatMap((g) =>
-                g.entries.map((e) => ({
+                (g.entries ?? []).map((e) => ({
                   pos: g.pos,
                   enDefinition: e.en_definition ?? '',
                   arTranslation: e.ar_translation ?? '',
                 }))
               ),
-              partialMatches: (raw.partial_matches ?? []).map((p) => ({
-                term: p.word,
-                pos: p.pos,
-                arTranslation: p.ar_translation ?? '',
-              })),
+              partialMatches,
               collocations: [],
             }
           : null;
@@ -546,24 +574,35 @@ export async function searchDictionary(
       const acronymEntry: AcronymEntry | null =
         acronymGroups.length > 0
           ? {
-              acronym: query.trim().toUpperCase(),
+              acronym:
+                acronymGroups[0]?.entries?.[0]?.acronym ||
+                query.trim().toUpperCase(),
               meanings: acronymGroups.flatMap((g) =>
-                g.entries.map((e) => ({
+                (g.entries ?? []).map((e) => ({
                   domain: g.domain,
-                  domainAr: g.domain,
+                  domainAr: DOMAIN_LABELS_AR[g.domain.toLowerCase()] ?? g.domain,
                   fullForm: e.full_form,
-                  arTranslation: e.ar_translation,
+                  arTranslation: e.ar_meaning || e.ar_translation || '',
                   descriptionAr: e.description,
+                  descriptionEn: e.description,
                 }))
               ),
             }
           : null;
 
+      const suggestions: DictionarySearchResponse['suggestions'] = !dictionaryEntry
+        ? partialMatches.slice(0, 10).map((pm) => ({
+            term: pm.term,
+            kind: 'word' as const,
+            previewAr: pm.arTranslation,
+          }))
+        : [];
+
       return {
         query: raw.query,
         dictionaryEntry,
         acronymEntry,
-        suggestions: [],
+        suggestions,
       };
     } catch (err) {
       console.warn('[Hint IPC] lookup_dictionary fallback:', err);
@@ -701,7 +740,36 @@ export async function importHintmodel(srcPath: string): Promise<string | null> {
 export async function listHistory(): Promise<HistoryItem[]> {
   if (isTauriRuntime()) {
     try {
-      return await invoke<HistoryItem[]>('list_history', {});
+      const raw = await invoke<
+        Array<{
+          id: number;
+          source_text?: string;
+          sourceText?: string;
+          translated_text?: string;
+          translatedText?: string;
+          source_lang?: string;
+          sourceLang?: string;
+          target_lang?: string;
+          targetLang?: string;
+          source_type?: string;
+          source?: string;
+          is_favorite?: boolean;
+          isFavorite?: boolean;
+          created_at?: string;
+          createdAt?: string;
+        }>
+      >('list_history', {});
+      return raw.map((r) => ({
+        id: r.id,
+        sourceText: r.sourceText ?? r.source_text ?? '',
+        translatedText: r.translatedText ?? r.translated_text ?? '',
+        sourceLang: (r.sourceLang ?? r.source_lang) === 'ar' ? 'ar' : 'en',
+        targetLang: (r.targetLang ?? r.target_lang) === 'en' ? 'en' : 'ar',
+        source: ((r.source ?? r.source_type ?? 'pane') as HistoryItem['source']),
+        engineUsed: 'sqlite_history',
+        isFavorite: Boolean(r.isFavorite ?? r.is_favorite),
+        createdAt: r.createdAt ?? r.created_at ?? new Date().toISOString(),
+      }));
     } catch (err) {
       console.warn('[Hint IPC] list_history fallback:', err);
     }
@@ -768,38 +836,190 @@ export async function openMainWindow(_tab?: string): Promise<void> {
   }
 }
 
-export async function exportDocument(
-  fileName: string,
-  options: DocumentExportFormat
-): Promise<string | null> {
+export interface DocumentSegment {
+  index: number;
+  original: string;
+  translated: string;
+}
+
+export interface DocumentPreviewResult {
+  file_name: string;
+  file_type: string;
+  segments: DocumentSegment[];
+  total_segments: number;
+  notice?: string | null;
+}
+
+export async function readDocumentBytes(path: string): Promise<Uint8Array | null> {
   if (isTauriRuntime()) {
     try {
-      return await invoke<string>('export_document', {
-        segments: [],
-        dest_path: `${fileName}.${options.mode}.${options.format}`,
-        mode: options.mode,
-        format: options.format,
-      });
+      const bytes = await invoke<number[]>('read_document_bytes', { path });
+      return new Uint8Array(bytes);
     } catch (err) {
-      console.warn('[Hint IPC] export_document fallback:', err);
+      console.warn('[Hint IPC] read_document_bytes failed:', err);
+      return null;
     }
   }
-  return `${fileName}.${options.mode}.${options.format}`;
+  return null;
+}
+
+export async function extractDocument(path: string): Promise<DocumentPreviewResult | null> {
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<DocumentPreviewResult>('extract_document', { path });
+    } catch (err) {
+      console.warn('[Hint IPC] extract_document failed:', err);
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function translateDocument(
+  path: string,
+  targetLang: 'ar' | 'en'
+): Promise<DocumentPreviewResult | null> {
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<DocumentPreviewResult>('translate_document', {
+        path,
+        target_lang: targetLang,
+      });
+    } catch (err) {
+      console.warn('[Hint IPC] translate_document failed:', err);
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function exportDocument(
+  fileName: string,
+  options: DocumentExportFormat,
+  segments: DocumentSegment[] = []
+): Promise<string | null> {
+  const safeBase = fileName.replace(/\.[^.]+$/, '') || 'hint-document';
+  const ext = options.format === 'pdf' ? 'html' : options.format;
+  const defaultName = `${safeBase}.${options.mode}.${ext}`;
+
+  if (isTauriRuntime()) {
+    try {
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const filterName =
+        ext === 'docx'
+          ? 'Word Document'
+          : ext === 'html'
+            ? 'Printable HTML (PDF)'
+            : 'Markdown Document';
+      const chosen = await save({
+        defaultPath: defaultName,
+        filters: [{ name: filterName, extensions: [ext] }],
+      });
+      if (!chosen) return null;
+      return await invoke<string>('export_document', {
+        segments,
+        dest_path: chosen,
+        mode: options.mode,
+        format: ext,
+      });
+    } catch (err) {
+      console.warn('[Hint IPC] export_document error:', err);
+      return null;
+    }
+  }
+
+  // Browser fallback: download a real file
+  try {
+    const escapeHtml = (s: string) =>
+      s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    const bilingual = options.mode === 'bilingual';
+    const content =
+      ext === 'html'
+        ? `<!DOCTYPE html><html lang="ar"><head><meta charset="UTF-8"><title>${escapeHtml(safeBase)}</title><style>body{font-family:'Segoe UI','Noto Sans Arabic',sans-serif;margin:32px;line-height:1.7}.row{display:grid;grid-template-columns:1fr 1fr;gap:20px;border-bottom:1px solid #e5e0d5;padding:12px 0}</style></head><body><h1>${escapeHtml(safeBase)}</h1>${segments
+            .map((s) =>
+              bilingual
+                ? `<div class="row"><div dir="ltr">${escapeHtml(s.original).replace(/\n/g, '<br/>')}</div><div dir="rtl">${escapeHtml(s.translated).replace(/\n/g, '<br/>')}</div></div>`
+                : `<div dir="rtl" style="padding:12px 0;border-bottom:1px solid #eee">${escapeHtml(s.translated).replace(/\n/g, '<br/>')}</div>`
+            )
+            .join('')}</body></html>`
+        : segments
+            .map((s) =>
+              bilingual
+                ? `> ${s.original.replace(/\n/g, '\n> ')}\n\n${s.translated}`
+                : s.translated
+            )
+            .join('\n\n---\n\n');
+    const mime =
+      ext === 'html' ? 'text/html;charset=utf-8' : 'text/markdown;charset=utf-8';
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = defaultName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return defaultName;
+  } catch {
+    return null;
+  }
+}
+
+export async function listKeybindings(): Promise<Keybinding[] | null> {
+  if (isTauriRuntime()) {
+    try {
+      const raw = await invoke<
+        Array<{ action_id: string; shortcut: string; default_shortcut: string }>
+      >('list_keybindings');
+      return raw.map((r) => ({
+        action: r.action_id as ShortcutAction,
+        shortcut: r.shortcut,
+        defaultShortcut: r.default_shortcut,
+        enabled: true,
+      }));
+    } catch (err) {
+      console.warn('[Hint IPC] list_keybindings failed:', err);
+      return null;
+    }
+  }
+  return null;
 }
 
 export async function saveKeybinding(
   action: ShortcutAction,
   shortcut: string
 ): Promise<boolean> {
+  const res = await saveKeybindingDetailed(action, shortcut);
+  return res.ok;
+}
+
+export async function saveKeybindingDetailed(
+  action: ShortcutAction,
+  shortcut: string
+): Promise<{ ok: boolean; error?: string; note?: string }> {
   if (isTauriRuntime()) {
     try {
-      await invoke('update_keybinding', { action_id: action, shortcut });
-      return true;
+      const status = await invoke<Record<string, { active?: boolean; error?: string | null }>>(
+        'update_keybinding',
+        { action_id: action, shortcut }
+      );
+      const entry = status?.[action];
+      return {
+        ok: true,
+        note: entry?.error ?? undefined,
+      };
     } catch (err) {
-      console.warn('[Hint IPC] update_keybinding fallback:', err);
+      console.warn('[Hint IPC] update_keybinding failed:', err);
+      return { ok: false, error: String(err) };
     }
   }
-  return true;
+  return { ok: true };
 }
 
 export async function syncGlossary(items: GlossaryEntry[]): Promise<void> {

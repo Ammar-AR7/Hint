@@ -25,6 +25,7 @@ export const ModelManager: React.FC = () => {
     cloudApiKey,
     cloudEndpoint,
     setSmartRouting,
+    setActiveModelId,
     setActiveModelTier,
     setCloudConfig,
     pushToast,
@@ -40,10 +41,13 @@ export const ModelManager: React.FC = () => {
       if (list && list.length > 0) {
         setModels(list);
         const active = list.find((m) => m.status === 'active');
-        if (active) setActiveModelTier(active.nameAr);
+        if (active) {
+          setActiveModelId(active.id);
+          setActiveModelTier(language === 'ar' ? active.nameAr : active.nameEn);
+        }
       }
     });
-  }, [setActiveModelTier]);
+  }, [setActiveModelId, setActiveModelTier, language]);
 
   const statusBadge = (status: ModelTierInfo['status']) => {
     if (status === 'active') {
@@ -79,7 +83,10 @@ export const ModelManager: React.FC = () => {
                 : m.status,
         }))
       );
-      if (picked) setActiveModelTier(picked.nameAr);
+      if (picked) {
+        setActiveModelId(picked.id);
+        setActiveModelTier(language === 'ar' ? picked.nameAr : picked.nameEn);
+      }
       pushToast(
         language === 'ar' ? `تم تفعيل النموذج: ${picked?.nameAr ?? tierId}` : `Activated model: ${picked?.nameEn ?? tierId}`,
         'success'

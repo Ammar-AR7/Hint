@@ -16,15 +16,15 @@ export const Badge: React.FC<BadgeProps> = ({
 
   const variants = {
     primary:
-      'bg-[#00A0FF]/10 text-[#006EB8] dark:text-[#60C8FF] border-[#00A0FF]/25',
+      'bg-[var(--primary-soft)] text-[var(--brand-primary)] border-[var(--brand-primary)]/25',
     success:
-      'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/25',
+      'bg-[var(--brand-secondary)]/12 text-[var(--brand-secondary)] border-[var(--brand-secondary)]/30',
     warning:
-      'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-500/25',
+      'bg-[var(--brand-accent)]/12 text-[var(--brand-accent)] border-[var(--brand-accent)]/35',
     danger:
-      'bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-500/25',
+      'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25',
     neutral:
-      'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700',
+      'bg-slate-500/10 text-[var(--text-muted)] border-[var(--border-subtle)]',
   };
 
   return (

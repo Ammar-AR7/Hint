@@ -101,6 +101,7 @@ pub fn run() {
             commands::export_hintmodel,
             commands::import_hintmodel,
             commands::delete_model,
+            commands::read_document_bytes,
             commands::extract_document,
             commands::translate_document,
             commands::export_document,

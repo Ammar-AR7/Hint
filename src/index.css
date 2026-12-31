@@ -58,6 +58,22 @@
   --brand-secondary: #4EA390;
   --brand-accent: #E2AC69;
 
+  /* Re-bind component aliases so dark mode applies everywhere */
+  --morning-blue: var(--brand-primary);
+  --offline-teal: var(--brand-secondary);
+  --morning-paper: var(--bg-canvas);
+  --calm-charcoal: var(--text-primary);
+  --hint-amber: var(--brand-accent);
+  --paper-border: var(--border-subtle);
+
+  --background: var(--bg-canvas);
+  --surface-card: var(--bg-surface);
+  --surface-border: var(--border-subtle);
+  --foreground: var(--text-primary);
+  --color-title: var(--text-primary);
+  --muted-text: var(--text-muted);
+  --color-muted: var(--text-muted);
+
   /* Aliases */
   --primary-color: var(--brand-primary);
   --primary-hover: #6E9BC9;

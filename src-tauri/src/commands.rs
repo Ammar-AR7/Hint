@@ -258,6 +258,26 @@ pub fn delete_model(tier_id: String) -> Result<(), String> {
 // --- Documents ---
 
 #[tauri::command]
+pub fn read_document_bytes(path: String) -> Result<Vec<u8>, String> {
+    let p = std::path::Path::new(&path);
+    if !p.is_file() {
+        return Err(format!("File not found: {path}"));
+    }
+    let ext = p
+        .extension()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "pdf" | "docx" | "pptx" | "txt" | "md") {
+        return Err(format!("Unsupported file type: .{ext}"));
+    }
+    let meta = std::fs::metadata(p).map_err(|e| format!("Failed reading file metadata: {e}"))?;
+    if meta.len() > 100 * 1024 * 1024 {
+        return Err("File exceeds 100 MB preview limit".into());
+    }
+    std::fs::read(p).map_err(|e| format!("Failed reading file bytes: {e}"))
+}
+
+#[tauri::command]
 pub fn extract_document(path: String) -> Result<DocumentPreview, String> {
     documents::extract_document_segments(&path)
 }

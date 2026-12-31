@@ -29,7 +29,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       primary:
         'bg-[var(--primary-color)] hover:bg-[var(--primary-hover)] text-[var(--color-primary-foreground)] shadow-sm',
       secondary:
-        'bg-slate-200/80 hover:bg-slate-300/80 text-slate-900 dark:bg-teal-950/70 dark:hover:bg-teal-900/70 dark:text-slate-100 border border-[var(--surface-border)]',
+        'bg-slate-500/10 hover:bg-slate-500/20 text-[var(--text-primary)] border border-[var(--border-subtle)]',
       outline:
         'border border-[var(--surface-border)] text-[var(--color-title)] hover:bg-slate-500/10 bg-transparent',
       ghost:

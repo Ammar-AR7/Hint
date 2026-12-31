@@ -25,6 +25,7 @@ interface AppState {
   englishFont: EnglishFontFamily;
   autostart: boolean;
   activeTab: NavTab;
+  sidebarCollapsed: boolean;
   smartRouting: boolean;
   codeShield: boolean;
   pendingTranslatorText: string;
@@ -34,6 +35,7 @@ interface AppState {
   glossary: GlossaryEntry[];
   appRules: AppRule[];
   keybindings: Keybinding[];
+  activeModelId: string | null;
   activeModelTier: string | null;
   cloudApiKey: string;
   cloudEndpoint: string;
@@ -49,7 +51,10 @@ interface AppState {
   setEnglishFont: (font: EnglishFontFamily) => void;
   setAutostart: (enabled: boolean) => void;
   setActiveTab: (tab: NavTab) => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
+  toggleSidebar: () => void;
   setSmartRouting: (enabled: boolean) => void;
+  setActiveModelId: (id: string | null) => void;
   setActiveModelTier: (tier: string | null) => void;
   setCodeShield: (enabled: boolean) => void;
   setPendingTranslatorText: (text: string) => void;
@@ -77,14 +82,14 @@ interface AppState {
 const DEFAULT_KEYBINDINGS: Keybinding[] = [
   {
     action: 'instant_translate',
-    shortcut: 'Ctrl+Alt+T',
-    defaultShortcut: 'Ctrl+Alt+T',
+    shortcut: 'Alt+Q',
+    defaultShortcut: 'Alt+Q',
     enabled: true,
   },
   {
     action: 'ocr_capture',
-    shortcut: 'Ctrl+Alt+O',
-    defaultShortcut: 'Ctrl+Alt+O',
+    shortcut: 'Ctrl+Shift+O',
+    defaultShortcut: 'Ctrl+Shift+O',
     enabled: true,
   },
   {
@@ -95,8 +100,8 @@ const DEFAULT_KEYBINDINGS: Keybinding[] = [
   },
   {
     action: 'toggle_typing',
-    shortcut: 'Ctrl+Alt+Space',
-    defaultShortcut: 'Ctrl+Alt+Space',
+    shortcut: 'Ctrl+Shift+T',
+    defaultShortcut: 'Ctrl+Shift+T',
     enabled: true,
   },
 ];
@@ -204,6 +209,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   englishFont: initPrefs.englishFont,
   autostart: false,
   activeTab: 'translator',
+  sidebarCollapsed: (() => {
+    try {
+      return localStorage.getItem('hint-sidebar-collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  })(),
   smartRouting: true,
   codeShield: true,
   pendingTranslatorText: '',
@@ -241,6 +253,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     { id: 6, processName: 'KeePass.exe', displayName: 'KeePass', mode: 'block', category: 'Security' },
   ],
   keybindings: computeConflicts(DEFAULT_KEYBINDINGS),
+  activeModelId: null,
   activeModelTier: null,
   cloudApiKey: '',
   cloudEndpoint: '',
@@ -327,7 +340,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   setAutostart: (autostart) => set({ autostart }),
   setActiveTab: (activeTab) => set({ activeTab }),
+  setSidebarCollapsed: (sidebarCollapsed) => {
+    set({ sidebarCollapsed });
+    try {
+      localStorage.setItem('hint-sidebar-collapsed', String(sidebarCollapsed));
+    } catch {
+      // ignore
+    }
+  },
+  toggleSidebar: () => {
+    get().setSidebarCollapsed(!get().sidebarCollapsed);
+  },
   setSmartRouting: (smartRouting) => set({ smartRouting }),
+  setActiveModelId: (activeModelId) => set({ activeModelId }),
   setActiveModelTier: (activeModelTier) => set({ activeModelTier }),
   setCodeShield: (codeShield) => set({ codeShield }),
   setPendingTranslatorText: (pendingTranslatorText) => set({ pendingTranslatorText }),

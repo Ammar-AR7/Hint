@@ -17,7 +17,7 @@ import { Badge, Button, Card, ProgressBar, cn } from '@/shared/ui';
 import { useAppStore } from '@/store/useAppStore';
 import { getTranslations } from '@/core/i18n';
 import { exportDocument, speakText, translateText } from '@/hooks/useHintIpc';
-import type { LangCode, TranslationResult } from '@/types';
+import type { LangCode, ModelTierId, TranslationResult } from '@/types';
 
 const ACCEPTED_EXT = ['txt', 'md', 'docx', 'pptx', 'pdf'];
 
@@ -26,6 +26,8 @@ export const TranslatorPane: React.FC = () => {
     language,
     smartRouting,
     codeShield,
+    activeModelId,
+    activeModelTier,
     pendingTranslatorText,
     setPendingTranslatorText,
     setPendingDictionaryQuery,
@@ -73,6 +75,7 @@ export const TranslatorPane: React.FC = () => {
         text: clean,
         sourceLang,
         targetLang,
+        tier: (activeModelId as ModelTierId | undefined) ?? undefined,
         smartRouting,
         codeShield,
         source: 'pane',
@@ -143,7 +146,14 @@ export const TranslatorPane: React.FC = () => {
 
   const handleExport = async (mode: 'bilingual' | 'translated_only') => {
     if (!activeFile) return;
-    const out = await exportDocument(activeFile.name, { mode, format: 'docx' });
+    const segments = [
+      {
+        index: 1,
+        original: inputText || activeFile.name,
+        translated: result?.translatedText || inputText || activeFile.name,
+      },
+    ];
+    const out = await exportDocument(activeFile.name, { mode, format: 'docx' }, segments);
     if (out) pushToast(out, 'success');
   };
 
@@ -199,25 +209,49 @@ export const TranslatorPane: React.FC = () => {
         </div>
       </div>
 
-      {/* No Language Model Notice Banner */}
-      <div className="flex items-start gap-3 p-3.5 rounded-2xl border border-[var(--brand-accent)]/35 bg-[var(--brand-accent)]/10 text-xs">
-        <Info className="w-4 h-4 text-[var(--brand-accent)] shrink-0 mt-0.5" />
-        <div className="flex-1">
-          <span className="font-bold text-[var(--brand-accent)]">
-            {t.translator.noModelBannerTitle}:{' '}
-          </span>
-          <span className="text-[var(--foreground,#1F2933)]/85">
-            {t.translator.noModelBannerDesc}
-          </span>
+      {/* Dynamic Model Status Banner (honest about installed model vs inference engine) */}
+      {activeModelTier ? (
+        <div className="flex items-start gap-3 p-3.5 rounded-2xl border border-[var(--brand-secondary)]/30 bg-[var(--brand-secondary)]/10 text-xs">
+          <Info className="w-4 h-4 text-[var(--brand-secondary)] shrink-0 mt-0.5" />
+          <div className="flex-1 leading-relaxed">
+            <span className="font-bold text-[var(--brand-secondary)]">
+              {language === 'ar' ? `النموذج النشط: ${activeModelTier}` : `Active model: ${activeModelTier}`}
+              {' — '}
+            </span>
+            <span className="text-[var(--text-primary)]/85">
+              {language === 'ar'
+                ? 'ملفات النموذج متوفرة على القرص. يعمل الآن القاموس الفوري، ذاكرة الترجمة، حماية الأكواد، والمعجم الشخصي (محرك الاستدلال العصبي ONNX/GGUF غير مدمج في هذه النسخة بعد).'
+                : 'Model files are installed locally. Instant SQLite dictionary, cache, Code Shield, and glossary are active (neural ONNX/GGUF inference runtime is not yet linked in this build).'}
+            </span>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setActiveTab('models')}
+          >
+            {t.nav.models}
+          </Button>
         </div>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => setActiveTab('models')}
-        >
-          {t.nav.models}
-        </Button>
-      </div>
+      ) : (
+        <div className="flex items-start gap-3 p-3.5 rounded-2xl border border-[var(--brand-accent)]/35 bg-[var(--brand-accent)]/10 text-xs">
+          <Info className="w-4 h-4 text-[var(--brand-accent)] shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <span className="font-bold text-[var(--brand-accent)]">
+              {t.translator.noModelBannerTitle}:{' '}
+            </span>
+            <span className="text-[var(--text-primary)]/85">
+              {t.translator.noModelBannerDesc}
+            </span>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setActiveTab('models')}
+          >
+            {t.nav.models}
+          </Button>
+        </div>
+      )}
 
       {/* Language selector bar */}
       <Card className="p-3 flex flex-wrap items-center justify-between gap-2">
@@ -357,11 +391,22 @@ export const TranslatorPane: React.FC = () => {
           <div
             dir={targetLang === 'ar' ? 'rtl' : 'ltr'}
             className={cn(
-              'flex-1 text-sm leading-relaxed whitespace-pre-wrap select-text',
-              !result && 'text-[var(--muted-text,#52606D)]/60'
+              'flex-1 text-sm leading-relaxed whitespace-pre-wrap select-text space-y-2',
+              !result && 'text-[var(--text-muted)]/60'
             )}
           >
-            {result ? result.translatedText : t.translator.outputPlaceholder}
+            {result ? (
+              <>
+                <div>{result.translatedText}</div>
+                {result.notice && (
+                  <div className="mt-2 p-2.5 rounded-xl border border-[var(--brand-accent)]/30 bg-[var(--brand-accent)]/10 text-[11px] text-[var(--text-primary)]/85 leading-relaxed">
+                    {result.notice}
+                  </div>
+                )}
+              </>
+            ) : (
+              t.translator.outputPlaceholder
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--surface-border,#E5E0D5)]">

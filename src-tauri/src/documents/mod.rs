@@ -162,6 +162,46 @@ pub fn export_document(
             }
             std::fs::write(dest_path, out).map_err(|e| e.to_string())?;
         }
+        "html" | "htm" => {
+            let mut body = String::new();
+            for seg in segments {
+                let orig = escape_xml(&seg.original).replace('\n', "<br/>");
+                let tr = escape_xml(&seg.translated).replace('\n', "<br/>");
+                if bilingual {
+                    body.push_str(&format!(
+                        r#"<div class="row"><div class="col orig" dir="ltr">{orig}</div><div class="col tr" dir="rtl">{tr}</div></div>"#
+                    ));
+                } else {
+                    body.push_str(&format!(
+                        r#"<div class="single" dir="rtl">{tr}</div>"#
+                    ));
+                }
+            }
+            let html = format!(
+                r#"<!DOCTYPE html>
+<html lang="ar">
+<head>
+<meta charset="UTF-8"/>
+<title>Hint Translated Document</title>
+<style>
+  body {{ font-family: 'Segoe UI', 'Noto Sans Arabic', Tahoma, sans-serif; margin: 32px; color: #1F2933; background: #FFFFFF; line-height: 1.7; }}
+  h1 {{ font-size: 20px; border-bottom: 2px solid #E5E0D5; padding-bottom: 8px; color: #2B4C6F; }}
+  .row {{ display: grid; grid-template-columns: 1fr 1fr; gap: 20px; border-bottom: 1px solid #E5E0D5; padding: 14px 0; break-inside: avoid; }}
+  .col {{ font-size: 14px; }}
+  .orig {{ color: #52606D; }}
+  .tr {{ color: #1F2933; font-weight: 500; }}
+  .single {{ font-size: 15px; border-bottom: 1px solid #F0ECE3; padding: 12px 0; break-inside: avoid; }}
+  @media print {{ body {{ margin: 16px; }} }}
+</style>
+</head>
+<body>
+<h1>Hint — Translated Document</h1>
+{body}
+</body>
+</html>"#
+            );
+            std::fs::write(dest_path, html).map_err(|e| e.to_string())?;
+        }
         "docx" => {
             // Minimal valid DOCX-compatible archive with RTL paragraphs
             let file = File::create(dest_path).map_err(|e| e.to_string())?;
@@ -213,7 +253,8 @@ pub fn export_document(
             let mut out = String::from("# Hint Translated Document\n\n");
             for seg in segments {
                 if bilingual {
-                    out.push_str(&format!("> {}\n\n", seg.original));
+                    let quoted = seg.original.replace('\n', "\n> ");
+                    out.push_str(&format!("> {quoted}\n\n"));
                 }
                 out.push_str(&format!("<div dir=\"rtl\">{}</div>\n\n", seg.translated));
             }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   BookMarked,
@@ -12,7 +12,13 @@ import {
 import { Badge, Button, Card, EmptyState, Input, Switch, cn } from '@/shared/ui';
 import { useAppStore } from '@/store/useAppStore';
 import { getTranslations } from '@/core/i18n';
-import { saveKeybinding, syncAppRules, syncGlossary } from '@/hooks/useHintIpc';
+import {
+  listKeybindings,
+  saveKeybinding,
+  saveKeybindingDetailed,
+  syncAppRules,
+  syncGlossary,
+} from '@/hooks/useHintIpc';
 import type {
   AccentColor,
   AppRuleMode,
@@ -69,6 +75,7 @@ export const SettingsView: React.FC = () => {
     setArabicFont,
     setEnglishFont,
     setAutostart,
+    setKeybindings,
     updateKeybinding,
     resetKeybinding,
     resetAllKeybindings,
@@ -83,6 +90,14 @@ export const SettingsView: React.FC = () => {
   const [tab, setTab] = useState<SettingsTab>('general');
   const [capturingAction, setCapturingAction] = useState<ShortcutAction | null>(null);
 
+  useEffect(() => {
+    listKeybindings().then((bindings) => {
+      if (bindings && bindings.length > 0) {
+        setKeybindings(bindings);
+      }
+    });
+  }, [setKeybindings]);
+
   // Glossary form state
   const [term, setTerm] = useState('');
   const [preferred, setPreferred] = useState('');
@@ -95,6 +110,19 @@ export const SettingsView: React.FC = () => {
     { id: 'typing', icon: Sparkles, label: t.settings.tabs.typing },
     { id: 'glossary', icon: BookMarked, label: t.settings.tabs.glossary },
   ];
+
+  const commitShortcut = async (action: ShortcutAction, combo: string) => {
+    updateKeybinding(action, combo);
+    const res = await saveKeybindingDetailed(action, combo);
+    setCapturingAction(null);
+    if (!res.ok) {
+      pushToast(res.error || combo, 'error');
+    } else if (res.note) {
+      pushToast(`${combo} — ${res.note}`, 'warning');
+    } else {
+      pushToast(combo, 'success');
+    }
+  };
 
   const handleShortcutKeyDown = (e: React.KeyboardEvent, action: ShortcutAction) => {
     e.preventDefault();
@@ -110,11 +138,24 @@ export const SettingsView: React.FC = () => {
     if (e.shiftKey) parts.push('Shift');
     const keyLabel = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
     parts.push(keyLabel);
-    const combo = parts.join('+');
-    updateKeybinding(action, combo);
-    saveKeybinding(action, combo);
-    setCapturingAction(null);
-    pushToast(combo, 'success');
+    void commitShortcut(action, parts.join('+'));
+  };
+
+  const handleShortcutMouseDown = (e: React.MouseEvent, action: ShortcutAction) => {
+    if (capturingAction !== action) return;
+    // Require at least one modifier key so normal click starts/cancels capture safely
+    if (!e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const parts: string[] = [];
+    if (e.ctrlKey) parts.push('Ctrl');
+    if (e.altKey) parts.push('Alt');
+    if (e.shiftKey) parts.push('Shift');
+    if (e.metaKey) parts.push('Win');
+    const btnName =
+      e.button === 2 ? 'RightClick' : e.button === 1 ? 'MiddleClick' : 'LeftClick';
+    parts.push(btnName);
+    void commitShortcut(action, parts.join('+'));
   };
 
   const handleAddGlossary = (e: React.FormEvent) => {
@@ -480,16 +521,28 @@ export const SettingsView: React.FC = () => {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      data-shortcut-capturing={isCapturing ? 'true' : undefined}
                       onClick={() => setCapturingAction(isCapturing ? null : kb.action)}
+                      onMouseDown={(e) => isCapturing && handleShortcutMouseDown(e, kb.action)}
+                      onContextMenu={(e) => {
+                        if (isCapturing) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }
+                      }}
                       onKeyDown={(e) => isCapturing && handleShortcutKeyDown(e, kb.action)}
                       className={cn(
-                        'min-w-[140px] px-3 py-1.5 rounded-xl border font-mono text-xs font-bold text-center transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/40',
+                        'min-w-[160px] px-3 py-1.5 rounded-xl border font-mono text-xs font-bold text-center transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/40',
                         isCapturing
-                          ? 'border-[var(--primary-color,#2B4C6F)] bg-[var(--brand-primary)]/10 text-[var(--primary-color,#2B4C6F)]'
-                          : 'border-[var(--surface-border,#E5E0D5)] bg-[var(--surface-card,#FFFFFF)]'
+                          ? 'border-[var(--brand-primary)] bg-[var(--primary-soft)] text-[var(--brand-primary)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
                       )}
                     >
-                      {isCapturing ? t.settings.shortcuts.pressKeys : kb.shortcut}
+                      {isCapturing
+                        ? language === 'ar'
+                          ? 'اضغط المفاتيح أو Alt+Click...'
+                          : 'Press keys or Alt+Click...'
+                        : kb.shortcut}
                     </button>
 
                     <Button

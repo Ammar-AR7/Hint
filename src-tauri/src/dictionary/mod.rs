@@ -81,7 +81,7 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
 
             for row in rows {
                 let entry = row.map_err(|e| e.to_string())?;
-                if entry.word.to_lowercase() == q_lower && !entry.is_phrase {
+                if entry.word.to_lowercase() == q_lower {
                     exact_map.entry(entry.pos.clone()).or_default().push(entry);
                 } else {
                     partial_matches.push(entry);

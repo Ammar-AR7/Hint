@@ -51,7 +51,11 @@ export const DictionaryView: React.FC = () => {
     });
   };
 
-  const hasAnyResult = Boolean(result?.dictionaryEntry || result?.acronymEntry);
+  const hasAnyResult = Boolean(
+    result?.dictionaryEntry ||
+      result?.acronymEntry ||
+      (result?.suggestions && result.suggestions.length > 0)
+  );
 
   return (
     <div className="space-y-4">
@@ -142,10 +146,10 @@ export const DictionaryView: React.FC = () => {
                 )}
               </div>
 
-              {result.dictionaryEntry.inflections &&
+              {Array.isArray(result.dictionaryEntry.inflections) &&
                 result.dictionaryEntry.inflections.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    <span className="text-[11px] font-semibold text-[var(--muted-text,#52606D)]">
+                    <span className="text-[11px] font-semibold text-[var(--text-muted)]">
                       {t.dictionary.inflections}:
                     </span>
                     {result.dictionaryEntry.inflections.map((inf) => (
@@ -226,22 +230,24 @@ export const DictionaryView: React.FC = () => {
                 </h4>
                 <div className="space-y-1.5">
                   {result.dictionaryEntry.partialMatches.map((pm) => (
-                    <div
+                    <button
                       key={pm.term}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-[var(--surface-border,#E5E0D5)] text-xs"
+                      type="button"
+                      onClick={() => setQuery(pm.term)}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-[var(--border-subtle)] hover:bg-slate-500/10 text-xs text-start transition-colors"
                     >
-                      <span dir="ltr" className="font-semibold">
+                      <span dir="auto" className="font-semibold">
                         {pm.term}
                         {pm.pos && (
-                          <span className="text-[var(--muted-text,#52606D)] ms-1">
+                          <span className="text-[var(--text-muted)] ms-1">
                             [{pm.pos}]
                           </span>
                         )}
                       </span>
-                      <span className="text-[var(--muted-text,#52606D)]">
+                      <span dir="auto" className="text-[var(--text-muted)] truncate">
                         {pm.arTranslation}
                       </span>
-                    </div>
+                    </button>
                   ))}
                 </div>
               </div>
@@ -342,6 +348,34 @@ export const DictionaryView: React.FC = () => {
           </div>
         </Card>
       )}
+
+      {/* Partial / Suggested Matches when no exact entry found */}
+      {!result?.dictionaryEntry &&
+        result?.suggestions &&
+        result.suggestions.length > 0 && (
+          <Card className="p-4 space-y-3">
+            <h4 className="text-xs font-bold text-[var(--text-muted)]">
+              {t.dictionary.partialMatches}
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {result.suggestions.map((sug) => (
+                <button
+                  key={`${sug.kind}-${sug.term}`}
+                  type="button"
+                  onClick={() => setQuery(sug.term)}
+                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-[var(--border-subtle)] hover:bg-slate-500/10 text-xs text-start transition-colors"
+                >
+                  <span dir="auto" className="font-bold">
+                    {sug.term}
+                  </span>
+                  <span dir="auto" className="text-[var(--text-muted)] truncate">
+                    {sug.previewAr}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </Card>
+        )}
 
       {/* Empty / No results */}
       {!query.trim() && (

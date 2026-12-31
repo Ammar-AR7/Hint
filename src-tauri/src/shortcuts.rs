@@ -75,6 +75,46 @@ pub fn default_shortcut_for(action_id: &str) -> Option<&'static str> {
     }
 }
 
+pub fn canonical_mouse_button(token: &str) -> Option<&'static str> {
+    match token.to_ascii_lowercase().as_str() {
+        "click" | "leftclick" | "lclick" | "mouse1" => Some("leftclick"),
+        "rightclick" | "rclick" | "mouse2" => Some("rightclick"),
+        "middleclick" | "mclick" | "mouse3" => Some("middleclick"),
+        _ => None,
+    }
+}
+
+pub fn is_mouse_token(token: &str) -> bool {
+    canonical_mouse_button(token).is_some()
+}
+
+pub fn parse_mouse_shortcut_canonical(raw: &str) -> Option<(u32, &'static str)> {
+    let mut modifiers: u32 = 0;
+    let mut button: Option<&'static str> = None;
+    for token in raw.split('+').map(str::trim).filter(|s| !s.is_empty()) {
+        match token.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => modifiers |= MOD_CONTROL_FLAG,
+            "alt" => modifiers |= MOD_ALT_FLAG,
+            "shift" => modifiers |= MOD_SHIFT_FLAG,
+            "win" | "super" | "meta" => modifiers |= MOD_WIN_FLAG,
+            other => {
+                if let Some(btn) = canonical_mouse_button(other) {
+                    button = Some(btn);
+                } else {
+                    return None;
+                }
+            }
+        }
+    }
+    button.filter(|_| modifiers != 0).map(|btn| (modifiers, btn))
+}
+
+pub fn is_mouse_shortcut(raw: &str) -> bool {
+    raw.split('+')
+        .map(str::trim)
+        .any(|tok| is_mouse_token(tok))
+}
+
 pub fn parse_shortcut_spec(raw: &str) -> Result<Option<ParsedHotkey>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -83,6 +123,7 @@ pub fn parse_shortcut_spec(raw: &str) -> Result<Option<ParsedHotkey>, String> {
 
     let mut modifiers: u32 = 0;
     let mut vk: Option<u32> = None;
+    let mut has_mouse = false;
 
     for token in trimmed.split('+').map(str::trim).filter(|s| !s.is_empty()) {
         match token.to_ascii_lowercase().as_str() {
@@ -90,13 +131,27 @@ pub fn parse_shortcut_spec(raw: &str) -> Result<Option<ParsedHotkey>, String> {
             "alt" => modifiers |= MOD_ALT_FLAG,
             "shift" => modifiers |= MOD_SHIFT_FLAG,
             "win" | "super" | "meta" => modifiers |= MOD_WIN_FLAG,
+            other if is_mouse_token(other) => {
+                if has_mouse || vk.is_some() {
+                    return Err(format!("Shortcut '{trimmed}' cannot have multiple main keys"));
+                }
+                has_mouse = true;
+            }
             other => {
-                if vk.is_some() {
+                if vk.is_some() || has_mouse {
                     return Err(format!("Shortcut '{trimmed}' cannot have multiple main keys"));
                 }
                 vk = Some(parse_virtual_key(other)?);
             }
         }
+    }
+
+    if has_mouse {
+        if modifiers == 0 {
+            return Err("Mouse shortcuts require a modifier key (Ctrl, Alt, Shift, or Win)".into());
+        }
+        // Valid mouse+modifier shortcut (handled via pointer/context listener instead of RegisterHotKey)
+        return Ok(None);
     }
 
     let key = vk.ok_or_else(|| format!("Shortcut '{trimmed}' is missing a main key"))?;
@@ -156,17 +211,52 @@ pub fn detect_conflicts(cfg: &GlobalShortcutsConfig) -> Vec<String> {
         ("toggle_window", &cfg.toggle_window),
         ("toggle_typing", &cfg.toggle_typing),
     ];
-    let mut seen: HashSet<(u32, u32)> = HashSet::new();
+    let mut seen_keys: HashSet<(u32, u32)> = HashSet::new();
+    let mut seen_mouse: HashSet<(u32, &'static str)> = HashSet::new();
     let mut conflicts = Vec::new();
     for (action, spec) in entries {
-        if let Ok(Some(parsed)) = parse_shortcut_spec(spec) {
+        if let Some(canon) = parse_mouse_shortcut_canonical(spec) {
+            if !seen_mouse.insert(canon) {
+                conflicts.push(format!("{action}:{spec}"));
+            }
+        } else if let Ok(Some(parsed)) = parse_shortcut_spec(spec) {
             let key = (parsed.modifiers, parsed.vk);
-            if !seen.insert(key) {
+            if !seen_keys.insert(key) {
                 conflicts.push(format!("{action}:{spec}"));
             }
         }
     }
     conflicts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_mouse_and_keyboard_shortcuts() {
+        assert!(is_mouse_shortcut("Alt+RightClick"));
+        assert!(is_mouse_shortcut("Alt+LeftClick"));
+        assert!(is_mouse_shortcut("Ctrl+Click"));
+        assert!(!is_mouse_shortcut("Alt+Q"));
+        assert_eq!(parse_shortcut_spec("Alt+RightClick"), Ok(None));
+        assert!(parse_shortcut_spec("RightClick").is_err());
+        assert!(parse_shortcut_spec("Alt+Q").unwrap().is_some());
+    }
+
+    #[test]
+    fn detects_canonical_mouse_shortcut_conflicts() {
+        let cfg = GlobalShortcutsConfig {
+            enabled: true,
+            instant_translate: "Alt+RightClick".into(),
+            ocr_capture: "RClick+Alt".into(),
+            toggle_window: "Ctrl+Alt+H".into(),
+            toggle_typing: "Ctrl+Shift+T".into(),
+        };
+        let conflicts = detect_conflicts(&cfg);
+        assert_eq!(conflicts.len(), 1);
+        assert!(conflicts[0].starts_with("ocr_capture:"));
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -227,11 +317,21 @@ mod win_hotkeys {
                     },
                 }
             }
-            Ok(None) => ShortcutBindState {
-                shortcut: trimmed,
-                active: false,
-                error: None,
-            },
+            Ok(None) => {
+                if is_mouse_shortcut(&trimmed) {
+                    ShortcutBindState {
+                        shortcut: trimmed,
+                        active: true,
+                        error: Some("اختصار فأرة+مفتاح محفوظ (يعمل داخل نافذة التطبيق حالياً — نظام Windows RegisterHotKey يدعم مفاتيح لوحة المفاتيح فقط).".into()),
+                    }
+                } else {
+                    ShortcutBindState {
+                        shortcut: trimmed,
+                        active: false,
+                        error: None,
+                    }
+                }
+            }
             Err(msg) => ShortcutBindState {
                 shortcut: trimmed,
                 active: false,
