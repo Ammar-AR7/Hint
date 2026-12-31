@@ -262,13 +262,17 @@ mod tests {
 #[cfg(target_os = "windows")]
 mod win_hotkeys {
     use super::*;
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
+        GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
+        INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_MENU,
+        VK_SHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_APP, WM_HOTKEY, WM_QUIT,
+        CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+        UnhookWindowsHookEx, MSG, PM_NOREMOVE, WH_MOUSE_LL, WM_APP, WM_HOTKEY, WM_LBUTTONDOWN,
+        WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN,
     };
 
     const ID_INSTANT_TRANSLATE: i32 = 1;
@@ -276,6 +280,99 @@ mod win_hotkeys {
     const ID_TOGGLE_WINDOW: i32 = 3;
     const ID_TOGGLE_TYPING: i32 = 4;
     const WM_RELOAD_HOTKEYS: u32 = WM_APP + 55;
+
+    static MOUSE_CFG: OnceLock<Mutex<GlobalShortcutsConfig>> = OnceLock::new();
+    static MOUSE_APP: OnceLock<AppHandle> = OnceLock::new();
+
+    unsafe fn current_modifiers_mask() -> u32 {
+        let mut mask = 0u32;
+        if (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 {
+            mask |= MOD_CONTROL_FLAG;
+        }
+        if (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 {
+            mask |= MOD_ALT_FLAG;
+        }
+        if (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 {
+            mask |= MOD_SHIFT_FLAG;
+        }
+        mask
+    }
+
+    fn send_ctrl_c() {
+        let key_ev = |vk: VIRTUAL_KEY, up: bool| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        Default::default()
+                    },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        let inputs = [
+            key_ev(VK_CONTROL, false),
+            key_ev(VIRTUAL_KEY(0x43), false),
+            key_ev(VIRTUAL_KEY(0x43), true),
+            key_ev(VK_CONTROL, true),
+        ];
+        unsafe {
+            let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+
+    unsafe extern "system" fn low_level_mouse_proc(
+        code: i32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if code >= 0 {
+            let btn = match wparam.0 as u32 {
+                WM_LBUTTONDOWN => Some("left"),
+                WM_RBUTTONDOWN => Some("right"),
+                WM_MBUTTONDOWN => Some("middle"),
+                _ => None,
+            };
+            if let Some(btn_name) = btn {
+                let mods = current_modifiers_mask();
+                if mods != 0 {
+                    let matched_id = MOUSE_CFG.get().and_then(|lock| {
+                        let cfg = lock.lock().ok()?;
+                        if !cfg.enabled {
+                            return None;
+                        }
+                        let candidates = [
+                            (ID_INSTANT_TRANSLATE, cfg.instant_translate.as_str()),
+                            (ID_OCR_CAPTURE, cfg.ocr_capture.as_str()),
+                            (ID_TOGGLE_WINDOW, cfg.toggle_window.as_str()),
+                            (ID_TOGGLE_TYPING, cfg.toggle_typing.as_str()),
+                        ];
+                        for (id, spec) in candidates {
+                            if let Some((cm, cb)) = parse_mouse_shortcut_canonical(spec) {
+                                if cm == mods && cb == btn_name {
+                                    return Some(id);
+                                }
+                            }
+                        }
+                        None
+                    });
+
+                    if let (Some(id), Some(app)) = (matched_id, MOUSE_APP.get()) {
+                        let app_c = app.clone();
+                        std::thread::spawn(move || {
+                            handle_hotkey_pressed(&app_c, id);
+                        });
+                    }
+                }
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
 
     enum WorkerCmd {
         Apply(GlobalShortcutsConfig, mpsc::SyncSender<GlobalShortcutsStatus>),
@@ -322,7 +419,7 @@ mod win_hotkeys {
                     ShortcutBindState {
                         shortcut: trimmed,
                         active: true,
-                        error: Some("اختصار فأرة+مفتاح محفوظ (يعمل داخل نافذة التطبيق حالياً — نظام Windows RegisterHotKey يدعم مفاتيح لوحة المفاتيح فقط).".into()),
+                        error: Some("مفعّل على مستوى النظام عبر WH_MOUSE_LL.".into()),
                     }
                 } else {
                     ShortcutBindState {
@@ -360,6 +457,11 @@ mod win_hotkeys {
             toggle_typing: register_single(ID_TOGGLE_TYPING, &cfg.toggle_typing, cfg.enabled),
         };
 
+        if let Some(lock) = MOUSE_CFG.get() {
+            if let Ok(mut g) = lock.lock() {
+                *g = cfg.clone();
+            }
+        }
         if let Some(lock) = LAST_STATUS.get() {
             if let Ok(mut g) = lock.lock() {
                 *g = status.clone();
@@ -374,7 +476,9 @@ mod win_hotkeys {
                 window_mgr::show_translation_popup_at_cursor(app, None, None);
                 let app_clone = app.clone();
                 std::thread::spawn(move || {
-                    // Read current clipboard text (or user's copied selection) cleanly without external crates
+                    // Trigger Ctrl+C so highlighted text in any app is captured automatically
+                    send_ctrl_c();
+                    std::thread::sleep(std::time::Duration::from_millis(90));
                     let out = std::process::Command::new("powershell")
                         .args(["-NoProfile", "-Command", "Get-Clipboard -Raw"])
                         .output();
@@ -442,6 +546,8 @@ mod win_hotkeys {
 
     pub fn spawn_worker(app: AppHandle, initial: GlobalShortcutsConfig) {
         let _ = LAST_STATUS.get_or_init(|| Mutex::new(GlobalShortcutsStatus::default()));
+        let _ = MOUSE_CFG.get_or_init(|| Mutex::new(initial.clone()));
+        let _ = MOUSE_APP.set(app.clone());
         let cell = WORKER.get_or_init(|| Mutex::new(None));
         if cell.lock().map(|g| g.is_some()).unwrap_or(false) {
             return;
@@ -456,6 +562,7 @@ mod win_hotkeys {
                 let mut msg = MSG::default();
                 let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
                 let tid = GetCurrentThreadId();
+                let mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), None, 0).ok();
                 let _ = apply_on_thread(&initial);
                 let _ = ready_tx.send(tid);
 
@@ -472,6 +579,10 @@ mod win_hotkeys {
                             let _ = reply.send(status);
                         }
                     }
+                }
+
+                if let Some(h) = mouse_hook {
+                    let _ = UnhookWindowsHookEx(h);
                 }
 
                 let _ = UnregisterHotKey(None, ID_INSTANT_TRANSLATE);

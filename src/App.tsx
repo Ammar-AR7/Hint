@@ -208,6 +208,31 @@ export const App: React.FC = () => {
     let unlisten: (() => void) | undefined;
     void (async () => {
       try {
+        const { listen } = await import('@tauri-apps/api/event');
+        unlisten = await listen<boolean>('hint://typing-toggled', (ev) => {
+          const enabled = Boolean(ev.payload);
+          updateTyping({ enabled });
+          pushToast(
+            enabled
+              ? 'مساعد الكتابة: مفعّل'
+              : 'مساعد الكتابة: متوقف مؤقتاً',
+            enabled ? 'success' : 'info'
+          );
+        });
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [view, updateTyping, pushToast]);
+
+  useEffect(() => {
+    if (view !== 'main' || !isTauriRuntime()) return;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
         const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
         unlisten = await getCurrentWebviewWindow().onDragDropEvent((event) => {
           if (event.payload.type === 'drop' && event.payload.paths.length > 0) {
