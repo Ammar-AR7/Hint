@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
@@ -91,26 +91,26 @@ export const ModelManager: React.FC = () => {
     <div className="space-y-4">
       <div>
         <h2 className="text-xl font-extrabold">{t.models.title}</h2>
-        <p className="text-xs text-[var(--muted-text,#64748b)] mt-0.5">
+        <p className="text-xs text-[var(--muted-text,#52606D)] mt-0.5">
           {t.models.subtitle}
         </p>
       </div>
 
       {/* Policy Banner — never auto-download */}
-      <div className="flex items-start gap-3 p-3.5 rounded-2xl border border-teal-500/30 bg-teal-500/10 text-xs">
-        <Info className="w-4 h-4 text-teal-500 shrink-0 mt-0.5" />
+      <div className="flex items-start gap-3 p-3.5 rounded-2xl border border-[var(--brand-secondary)]/30 bg-[var(--brand-secondary)]/10 text-xs">
+        <Info className="w-4 h-4 text-[var(--brand-secondary)] shrink-0 mt-0.5" />
         <p className="leading-relaxed">{t.models.downloadLaterNote}</p>
       </div>
 
       {/* Smart Routing Card */}
       <Card className="p-4 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-[var(--primary-soft,rgba(20,184,166,0.14))] text-[var(--primary-color,#0d9488)] flex items-center justify-center shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-[var(--primary-soft,rgba(43,76,111,0.10))] text-[var(--primary-color,#2B4C6F)] flex items-center justify-center shrink-0">
             <Sparkles className="w-5 h-5" />
           </div>
           <div className="min-w-0">
             <h3 className="text-sm font-bold">{t.models.smartRoutingTitle}</h3>
-            <p className="text-xs text-[var(--muted-text,#64748b)]">
+            <p className="text-xs text-[var(--muted-text,#52606D)]">
               {t.models.smartRoutingDesc}
             </p>
           </div>
@@ -129,8 +129,8 @@ export const ModelManager: React.FC = () => {
                     className={cn(
                       'w-10 h-10 rounded-xl flex items-center justify-center shrink-0',
                       m.cloudOptional
-                        ? 'bg-violet-500/15 text-violet-500'
-                        : 'bg-[var(--primary-soft,rgba(20,184,166,0.14))] text-[var(--primary-color,#0d9488)]'
+                        ? 'bg-[var(--brand-accent)]/15 text-[var(--brand-accent)]'
+                        : 'bg-[var(--primary-soft,rgba(43,76,111,0.10))] text-[var(--primary-color,#2B4C6F)]'
                     )}
                   >
                     {m.cloudOptional ? (
@@ -148,7 +148,7 @@ export const ModelManager: React.FC = () => {
                         <Badge variant="primary">{t.models.recommended}</Badge>
                       )}
                     </div>
-                    <p className="text-xs text-[var(--muted-text,#64748b)]">
+                    <p className="text-xs text-[var(--muted-text,#52606D)]">
                       {language === 'ar' ? m.subtitleAr : m.subtitleEn}
                     </p>
                   </div>
@@ -157,7 +157,7 @@ export const ModelManager: React.FC = () => {
                 {statusBadge(m.status)}
               </div>
 
-              <p className="text-xs text-[var(--muted-text,#64748b)] leading-relaxed">
+              <p className="text-xs text-[var(--muted-text,#52606D)] leading-relaxed">
                 {language === 'ar' ? m.notesAr : m.notesEn}
               </p>
 
@@ -172,10 +172,10 @@ export const ModelManager: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[var(--surface-border,#e2e6f0)]">
+            <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[var(--surface-border,#E5E0D5)]">
               {m.status === 'active' ? (
                 <Button size="sm" variant="secondary" disabled>
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--brand-secondary)]" />
                   {t.models.statusActive}
                 </Button>
               ) : m.status === 'downloaded' ? (
@@ -226,16 +226,16 @@ export const ModelManager: React.FC = () => {
         }}
         className={cn(
           'p-5 border-dashed flex flex-col sm:flex-row items-center justify-between gap-4 transition-colors',
-          isDragging && 'border-[var(--primary-color,#0d9488)] bg-teal-500/5'
+          isDragging && 'border-[var(--primary-color,#2B4C6F)] bg-[var(--brand-primary)]/5'
         )}
       >
         <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">
+          <div className="w-11 h-11 rounded-xl bg-[var(--brand-secondary)]/10 text-[var(--brand-secondary)] flex items-center justify-center shrink-0">
             <Package className="w-5 h-5" />
           </div>
           <div>
             <p className="text-sm font-bold">{t.models.dropZoneTitle}</p>
-            <p className="text-xs text-[var(--muted-text,#64748b)]">
+            <p className="text-xs text-[var(--muted-text,#52606D)]">
               {t.models.dropZoneHint}
             </p>
           </div>
@@ -252,7 +252,7 @@ export const ModelManager: React.FC = () => {
                 if (f) handleImportPackage(f.name);
               }}
             />
-            <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--surface-border,#e2e6f0)] text-xs font-semibold hover:bg-slate-500/10">
+            <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--surface-border,#E5E0D5)] text-xs font-semibold hover:bg-slate-500/10">
               <Upload className="w-3.5 h-3.5" />
               {t.models.importBtn}
             </span>
@@ -277,10 +277,10 @@ export const ModelManager: React.FC = () => {
           className="w-full px-5 py-3.5 flex items-center justify-between text-start hover:bg-slate-500/5 transition-colors"
         >
           <div className="flex items-center gap-2.5">
-            <Cloud className="w-4 h-4 text-violet-500" />
+            <Cloud className="w-4 h-4 text-[var(--brand-accent)]" />
             <div>
               <p className="text-sm font-bold">{t.models.cloudConfigTitle}</p>
-              <p className="text-xs text-[var(--muted-text,#64748b)]">
+              <p className="text-xs text-[var(--muted-text,#52606D)]">
                 {t.models.cloudConfigDesc}
               </p>
             </div>
@@ -293,7 +293,7 @@ export const ModelManager: React.FC = () => {
         </button>
 
         {cloudOpen && (
-          <div className="px-5 pb-5 pt-2 border-t border-[var(--surface-border,#e2e6f0)] grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="px-5 pb-5 pt-2 border-t border-[var(--surface-border,#E5E0D5)] grid grid-cols-1 md:grid-cols-2 gap-4">
             <Input
               type="password"
               label={t.models.apiKeyLabel}

@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Code2, SplitSquareHorizontal } from 'lucide-react';
 import { cn } from '@/shared/ui';
 import { useAppStore } from '@/store/useAppStore';
@@ -31,11 +31,11 @@ export const SuggestionBar: React.FC = () => {
       dir={language === 'ar' ? 'rtl' : 'ltr'}
       className="w-screen h-screen flex items-center justify-center px-2 bg-transparent"
     >
-      <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--surface-border,#e2e6f0)] bg-[var(--surface-card,#fcfcfe)]/95 backdrop-blur-xl shadow-xl text-[var(--foreground,#0f172a)] max-w-full overflow-x-auto">
+      <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--surface-border,#E5E0D5)] bg-[var(--surface-card,#FFFFFF)]/95 backdrop-blur-xl shadow-xl text-[var(--foreground,#1F2933)] max-w-full overflow-x-auto">
         {hasCode && (
           <span
             title={t.floating.codeAwareBadge}
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold shrink-0"
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--brand-secondary)]/15 text-[var(--brand-secondary)] text-[10px] font-bold shrink-0"
           >
             <Code2 className="w-3 h-3" />
             {t.floating.codeAwareBadge}
@@ -44,14 +44,14 @@ export const SuggestionBar: React.FC = () => {
         {hasSegmentation && (
           <span
             title={t.floating.segmentationBadge}
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-teal-500/15 text-teal-600 dark:text-teal-400 text-[10px] font-bold shrink-0"
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--brand-primary)]/15 text-[var(--brand-primary)] text-[10px] font-bold shrink-0"
           >
             <SplitSquareHorizontal className="w-3 h-3" />
             {t.floating.segmentationBadge}
           </span>
         )}
 
-        <div className="h-4 w-px bg-[var(--surface-border,#e2e6f0)] shrink-0" />
+        <div className="h-4 w-px bg-[var(--surface-border,#E5E0D5)] shrink-0" />
 
         {items.map((item, idx) => (
           <button
@@ -61,7 +61,7 @@ export const SuggestionBar: React.FC = () => {
             className={cn(
               'inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors',
               idx === activeIndex
-                ? 'bg-[var(--primary-color,#0d9488)] text-white shadow-sm'
+                ? 'bg-[var(--primary-color,#2B4C6F)] text-white shadow-sm'
                 : 'hover:bg-slate-500/10'
             )}
           >
@@ -70,7 +70,7 @@ export const SuggestionBar: React.FC = () => {
                 'text-[10px] font-mono px-1 rounded',
                 idx === activeIndex
                   ? 'bg-white/20 text-white'
-                  : 'bg-slate-500/15 text-[var(--muted-text,#64748b)]'
+                  : 'bg-slate-500/15 text-[var(--muted-text,#52606D)]'
               )}
             >
               {idx === 0 ? 'Tab' : idx + 1}

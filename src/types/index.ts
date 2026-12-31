@@ -1,8 +1,23 @@
 export type Language = 'ar' | 'en';
 export type ThemeMode = 'light' | 'dark';
-export type AccentColor = 'morning-blue' | 'offline-teal' | 'hint-amber';
-export type ArabicFontFamily = 'Noto Sans Arabic' | 'IBM Plex Sans Arabic' | 'Cairo' | 'Tajawal' | 'Tahoma' | 'Segoe UI';
-export type EnglishFontFamily = 'IBM Plex Sans Arabic' | 'Inter' | 'Plus Jakarta Sans' | 'Segoe UI' | 'Roboto' | 'JetBrains Mono' | 'system-ui';
+export type AccentColor = 'morning-blue' | 'offline-teal' | 'hint-amber' | (string & {});
+export type ArabicFontFamily =
+  | 'Noto Sans Arabic'
+  | 'IBM Plex Sans Arabic'
+  | 'Cairo'
+  | 'Tajawal'
+  | 'Tahoma'
+  | 'Segoe UI'
+  | (string & {});
+export type EnglishFontFamily =
+  | 'IBM Plex Sans Arabic'
+  | 'Inter'
+  | 'Plus Jakarta Sans'
+  | 'Segoe UI'
+  | 'Roboto'
+  | 'JetBrains Mono'
+  | 'system-ui'
+  | (string & {});
 
 export type NavTab =
   | 'translator'

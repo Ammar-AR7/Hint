@@ -1,4 +1,4 @@
-﻿import React, { useEffect } from 'react';
+import React, { useEffect } from 'react';
 import {
   BookOpen,
   Cpu,
@@ -62,12 +62,12 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
   return (
     <div
       dir={isRtl ? 'rtl' : 'ltr'}
-      className="flex h-screen w-screen overflow-hidden bg-[var(--background,#f2f4f9)] text-[var(--foreground,#0f172a)]"
+      className="flex h-screen w-screen overflow-hidden bg-[var(--background,#F6F4EF)] text-[var(--foreground,#1F2933)]"
     >
       {/* Sidebar (right side in RTL Arabic, left side in LTR English) */}
-      <aside className="w-64 shrink-0 flex flex-col border-e border-[var(--surface-border,#e2e6f0)] bg-[var(--surface-card,#fcfcfe)] select-none">
+      <aside className="w-64 shrink-0 flex flex-col border-e border-[var(--surface-border,#E5E0D5)] bg-[var(--surface-card,#FFFFFF)] select-none">
         {/* Brand */}
-        <div className="px-5 py-5 flex items-center gap-3 border-b border-[var(--surface-border,#e2e6f0)]">
+        <div className="px-5 py-5 flex items-center gap-3 border-b border-[var(--surface-border,#E5E0D5)]">
           <img
             src="/hint-icon.png"
             alt="Hint"
@@ -78,11 +78,11 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
               <h1 className="text-lg font-extrabold tracking-tight leading-none">
                 {t.brand.name}
               </h1>
-              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[var(--primary-soft,rgba(20,184,166,0.14))] text-[var(--primary-color,#0d9488)]">
+              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[var(--primary-soft,rgba(43,76,111,0.10))] text-[var(--primary-color,#2B4C6F)]">
                 {t.brand.version}
               </span>
             </div>
-            <p className="text-[11px] text-[var(--muted-text,#64748b)] truncate mt-1">
+            <p className="text-[11px] text-[var(--muted-text,#52606D)] truncate mt-1">
               {t.brand.tagline}
             </p>
           </div>
@@ -100,8 +100,8 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
                 className={cn(
                   'w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all duration-150 text-start',
                   active
-                    ? 'bg-[var(--primary-soft,rgba(20,184,166,0.14))] text-[var(--primary-color,#0d9488)] shadow-sm'
-                    : 'text-[var(--muted-text,#64748b)] hover:text-[var(--foreground,#0f172a)] hover:bg-slate-500/10'
+                    ? 'bg-[var(--primary-soft,rgba(43,76,111,0.10))] text-[var(--primary-color,#2B4C6F)] shadow-sm'
+                    : 'text-[var(--muted-text,#52606D)] hover:text-[var(--foreground,#1F2933)] hover:bg-slate-500/10'
                 )}
               >
                 <Icon className="w-4 h-4 shrink-0" />
@@ -112,29 +112,29 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
         </nav>
 
         {/* Bottom status & quick toggles */}
-        <div className="p-3 border-t border-[var(--surface-border,#e2e6f0)] space-y-2.5">
+        <div className="p-3 border-t border-[var(--surface-border,#E5E0D5)] space-y-2.5">
           {/* Active Model Indicator */}
           <button
             type="button"
             onClick={() => setActiveTab('models')}
-            className="w-full p-2.5 rounded-xl border border-[var(--surface-border,#e2e6f0)] bg-slate-500/5 hover:bg-slate-500/10 transition-colors text-start"
+            className="w-full p-2.5 rounded-xl border border-[var(--surface-border,#E5E0D5)] bg-slate-500/5 hover:bg-slate-500/10 transition-colors text-start"
           >
             <div className="flex items-center gap-2">
               <span
                 className={cn(
                   'w-2 h-2 rounded-full shrink-0',
-                  activeModelTier ? 'bg-emerald-500' : 'bg-amber-500'
+                  activeModelTier ? 'bg-[var(--brand-secondary)]' : 'bg-[var(--brand-accent)]'
                 )}
               />
               <span className="text-[11px] font-semibold leading-snug">
                 {activeModelTier ? `${t.sidebar.modelReady}: ${activeModelTier}` : t.sidebar.noModelLoaded}
               </span>
             </div>
-            <div className="mt-1.5 flex items-center gap-1.5 text-[10px] text-[var(--muted-text,#64748b)]">
+            <div className="mt-1.5 flex items-center gap-1.5 text-[10px] text-[var(--muted-text,#52606D)]">
               <span
                 className={cn(
                   'inline-block w-1.5 h-1.5 rounded-full',
-                  typing.enabled ? 'bg-teal-500' : 'bg-slate-400'
+                  typing.enabled ? 'bg-[var(--brand-secondary)]' : 'bg-slate-400'
                 )}
               />
               <span>
@@ -148,11 +148,11 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
             <button
               type="button"
               onClick={toggleTheme}
-              className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-[var(--surface-border,#e2e6f0)] text-xs font-semibold hover:bg-slate-500/10 transition-colors"
+              className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-[var(--surface-border,#E5E0D5)] text-xs font-semibold hover:bg-slate-500/10 transition-colors"
               title={theme === 'dark' ? t.sidebar.lightMode : t.sidebar.darkMode}
             >
               {theme === 'dark' ? (
-                <Sun className="w-3.5 h-3.5 text-amber-400" />
+                <Sun className="w-3.5 h-3.5 text-[var(--brand-accent)]" />
               ) : (
                 <Moon className="w-3.5 h-3.5 text-slate-600" />
               )}
@@ -164,9 +164,9 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
             <button
               type="button"
               onClick={toggleLanguage}
-              className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-[var(--surface-border,#e2e6f0)] text-xs font-semibold hover:bg-slate-500/10 transition-colors"
+              className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-[var(--surface-border,#E5E0D5)] text-xs font-semibold hover:bg-slate-500/10 transition-colors"
             >
-              <Globe className="w-3.5 h-3.5 text-[var(--primary-color,#0d9488)]" />
+              <Globe className="w-3.5 h-3.5 text-[var(--primary-color,#2B4C6F)]" />
               <span className="truncate">{t.sidebar.switchLang}</span>
             </button>
           </div>
@@ -193,7 +193,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
                 toast.type === 'error' &&
                   'bg-rose-50/95 dark:bg-rose-950/90 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200',
                 toast.type === 'info' &&
-                  'bg-[var(--surface-card,#fcfcfe)]/95 border-[var(--surface-border,#e2e6f0)] text-[var(--foreground,#0f172a)]'
+                  'bg-[var(--surface-card,#FFFFFF)]/95 border-[var(--surface-border,#E5E0D5)] text-[var(--foreground,#1F2933)]'
               )}
             >
               <span className="flex-1">{toast.message}</span>

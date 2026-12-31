@@ -1,4 +1,4 @@
-﻿import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Copy,
@@ -84,7 +84,7 @@ export const HistoryView: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-extrabold">{t.history.title}</h2>
-          <p className="text-xs text-[var(--muted-text,#64748b)] mt-0.5">
+          <p className="text-xs text-[var(--muted-text,#52606D)] mt-0.5">
             {t.history.subtitle}
           </p>
         </div>
@@ -103,7 +103,7 @@ export const HistoryView: React.FC = () => {
       {/* Search + Filters */}
       <Card className="p-4 space-y-3">
         <div className="relative">
-          <Search className="w-4 h-4 text-[var(--muted-text,#64748b)] absolute top-3 start-3.5 pointer-events-none" />
+          <Search className="w-4 h-4 text-[var(--muted-text,#52606D)] absolute top-3 start-3.5 pointer-events-none" />
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -121,8 +121,8 @@ export const HistoryView: React.FC = () => {
               className={cn(
                 'px-3 py-1 rounded-full text-xs font-semibold border transition-colors',
                 filter === id
-                  ? 'bg-[var(--primary-color,#0d9488)] text-white border-[var(--primary-color,#0d9488)]'
-                  : 'border-[var(--surface-border,#e2e6f0)] text-[var(--muted-text,#64748b)] hover:bg-slate-500/10'
+                  ? 'bg-[var(--primary-color,#2B4C6F)] text-white border-[var(--primary-color,#2B4C6F)]'
+                  : 'border-[var(--surface-border,#E5E0D5)] text-[var(--muted-text,#52606D)] hover:bg-slate-500/10'
               )}
             >
               {label}
@@ -148,11 +148,11 @@ export const HistoryView: React.FC = () => {
                   <Badge variant="neutral">
                     {item.sourceLang.toUpperCase()} → {item.targetLang.toUpperCase()}
                   </Badge>
-                  <span className="text-[11px] font-mono text-[var(--muted-text,#64748b)]">
+                  <span className="text-[11px] font-mono text-[var(--muted-text,#52606D)]">
                     {item.engineUsed}
                   </span>
                 </div>
-                <span className="text-[11px] text-[var(--muted-text,#64748b)] tabular-nums">
+                <span className="text-[11px] text-[var(--muted-text,#52606D)] tabular-nums">
                   {new Date(item.createdAt).toLocaleString(
                     language === 'ar' ? 'ar-SA' : 'en-US'
                   )}
@@ -160,7 +160,7 @@ export const HistoryView: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
-                <p dir="auto" className="text-[var(--muted-text,#64748b)] select-text">
+                <p dir="auto" className="text-[var(--muted-text,#52606D)] select-text">
                   {item.sourceText}
                 </p>
                 <p dir="auto" className="font-semibold select-text">
@@ -168,7 +168,7 @@ export const HistoryView: React.FC = () => {
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center justify-end gap-1 pt-2 border-t border-[var(--surface-border,#e2e6f0)]">
+              <div className="flex flex-wrap items-center justify-end gap-1 pt-2 border-t border-[var(--surface-border,#E5E0D5)]">
                 <Button
                   size="sm"
                   variant="ghost"
@@ -194,7 +194,7 @@ export const HistoryView: React.FC = () => {
                   <Star
                     className={cn(
                       'w-3.5 h-3.5',
-                      item.isFavorite && 'fill-amber-400 text-amber-400'
+                      item.isFavorite && 'fill-[var(--brand-accent)] text-[var(--brand-accent)]'
                     )}
                   />
                 </Button>
@@ -250,7 +250,7 @@ export const HistoryView: React.FC = () => {
           </>
         }
       >
-        <p className="text-xs text-[var(--muted-text,#64748b)]">
+        <p className="text-xs text-[var(--muted-text,#52606D)]">
           {history.length} {language === 'ar' ? 'عنصر سيتم حذفه.' : 'items will be removed.'}
         </p>
       </Modal>

@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeftRight,
   BookOpen,
@@ -161,7 +161,7 @@ export const TranslatorPane: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-extrabold">{t.translator.title}</h2>
-          <p className="text-xs text-[var(--muted-text,#64748b)] mt-0.5">
+          <p className="text-xs text-[var(--muted-text,#52606D)] mt-0.5">
             {t.translator.subtitle}
           </p>
         </div>
@@ -174,8 +174,8 @@ export const TranslatorPane: React.FC = () => {
             className={cn(
               'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors',
               codeShield
-                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
-                : 'bg-slate-500/5 text-[var(--muted-text,#64748b)] border-[var(--surface-border,#e2e6f0)]'
+                ? 'bg-[var(--brand-secondary)]/10 text-[var(--brand-secondary)] border-[var(--brand-secondary)]/30'
+                : 'bg-slate-500/5 text-[var(--muted-text,#52606D)] border-[var(--surface-border,#E5E0D5)]'
             )}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
@@ -189,8 +189,8 @@ export const TranslatorPane: React.FC = () => {
             className={cn(
               'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors',
               smartRouting
-                ? 'bg-teal-500/10 text-teal-600 dark:text-teal-400 border-teal-500/30'
-                : 'bg-slate-500/5 text-[var(--muted-text,#64748b)] border-[var(--surface-border,#e2e6f0)]'
+                ? 'bg-[var(--brand-primary)]/10 text-[var(--brand-primary)] border-[var(--brand-primary)]/30'
+                : 'bg-slate-500/5 text-[var(--muted-text,#52606D)] border-[var(--surface-border,#E5E0D5)]'
             )}
           >
             <Sparkles className="w-3.5 h-3.5" />
@@ -200,13 +200,13 @@ export const TranslatorPane: React.FC = () => {
       </div>
 
       {/* No Language Model Notice Banner */}
-      <div className="flex items-start gap-3 p-3.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 text-xs">
-        <Info className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+      <div className="flex items-start gap-3 p-3.5 rounded-2xl border border-[var(--brand-accent)]/35 bg-[var(--brand-accent)]/10 text-xs">
+        <Info className="w-4 h-4 text-[var(--brand-accent)] shrink-0 mt-0.5" />
         <div className="flex-1">
-          <span className="font-bold text-amber-700 dark:text-amber-300">
+          <span className="font-bold text-[var(--brand-accent)]">
             {t.translator.noModelBannerTitle}:{' '}
           </span>
-          <span className="text-[var(--foreground,#0f172a)]/85">
+          <span className="text-[var(--foreground,#1F2933)]/85">
             {t.translator.noModelBannerDesc}
           </span>
         </div>
@@ -224,7 +224,7 @@ export const TranslatorPane: React.FC = () => {
         <select
           value={sourceLang}
           onChange={(e) => setSourceLang(e.target.value as LangCode)}
-          className="h-9 px-3 rounded-xl border border-[var(--surface-border,#e2e6f0)] bg-transparent text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-teal-500/30"
+          className="h-9 px-3 rounded-xl border border-[var(--surface-border,#E5E0D5)] bg-transparent text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/30"
         >
           <option value="auto">{t.translator.autoDetect}</option>
           <option value="en">{t.translator.english}</option>
@@ -244,7 +244,7 @@ export const TranslatorPane: React.FC = () => {
         <select
           value={targetLang}
           onChange={(e) => setTargetLang(e.target.value as 'ar' | 'en')}
-          className="h-9 px-3 rounded-xl border border-[var(--surface-border,#e2e6f0)] bg-transparent text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-teal-500/30"
+          className="h-9 px-3 rounded-xl border border-[var(--surface-border,#E5E0D5)] bg-transparent text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/30"
         >
           <option value="ar">{t.translator.arabic}</option>
           <option value="en">{t.translator.english}</option>
@@ -255,13 +255,13 @@ export const TranslatorPane: React.FC = () => {
       <div
         className={cn(
           'grid grid-cols-1 lg:grid-cols-2 gap-4 transition-all',
-          isDragging && 'ring-2 ring-[var(--primary-color,#0d9488)] rounded-2xl p-1'
+          isDragging && 'ring-2 ring-[var(--primary-color,#2B4C6F)] rounded-2xl p-1'
         )}
       >
         {/* Source Pane */}
         <Card className="p-4 flex flex-col gap-3 min-h-[280px]">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-[var(--muted-text,#64748b)]">
+            <span className="text-xs font-bold text-[var(--muted-text,#52606D)]">
               {t.translator.sourceLang}
             </span>
             {inputText && (
@@ -271,7 +271,7 @@ export const TranslatorPane: React.FC = () => {
                   setInputText('');
                   setResult(null);
                 }}
-                className="text-xs text-[var(--muted-text,#64748b)] hover:text-rose-500 inline-flex items-center gap-1"
+                className="text-xs text-[var(--muted-text,#52606D)] hover:text-rose-500 inline-flex items-center gap-1"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 {t.translator.clearInput}
@@ -290,10 +290,10 @@ export const TranslatorPane: React.FC = () => {
             }}
             placeholder={t.translator.inputPlaceholder}
             dir="auto"
-            className="flex-1 w-full resize-none bg-transparent text-sm leading-relaxed focus:outline-none placeholder:text-[var(--muted-text,#64748b)]/60"
+            className="flex-1 w-full resize-none bg-transparent text-sm leading-relaxed focus:outline-none placeholder:text-[var(--muted-text,#52606D)]/60"
           />
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--surface-border,#e2e6f0)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--surface-border,#E5E0D5)]">
             <div className="flex items-center gap-1.5">
               <Button
                 size="sm"
@@ -333,7 +333,7 @@ export const TranslatorPane: React.FC = () => {
         {/* Output Pane */}
         <Card className="p-4 flex flex-col gap-3 min-h-[280px]">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-[var(--muted-text,#64748b)]">
+            <span className="text-xs font-bold text-[var(--muted-text,#52606D)]">
               {t.translator.targetLang}
             </span>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -358,13 +358,13 @@ export const TranslatorPane: React.FC = () => {
             dir={targetLang === 'ar' ? 'rtl' : 'ltr'}
             className={cn(
               'flex-1 text-sm leading-relaxed whitespace-pre-wrap select-text',
-              !result && 'text-[var(--muted-text,#64748b)]/60'
+              !result && 'text-[var(--muted-text,#52606D)]/60'
             )}
           >
             {result ? result.translatedText : t.translator.outputPlaceholder}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--surface-border,#e2e6f0)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--surface-border,#E5E0D5)]">
             <div className="flex items-center gap-1.5">
               <Button
                 size="sm"
@@ -399,14 +399,14 @@ export const TranslatorPane: React.FC = () => {
                 <Star
                   className={cn(
                     'w-3.5 h-3.5',
-                    isFavorited && 'fill-amber-400 text-amber-400'
+                    isFavorited && 'fill-[var(--brand-accent)] text-[var(--brand-accent)]'
                   )}
                 />
               </Button>
             </div>
 
             {result?.engineUsed && (
-              <span className="text-[11px] font-mono text-[var(--muted-text,#64748b)]">
+              <span className="text-[11px] font-mono text-[var(--muted-text,#52606D)]">
                 {result.engineUsed}
               </span>
             )}
@@ -418,16 +418,16 @@ export const TranslatorPane: React.FC = () => {
       <Card
         className={cn(
           'p-4 border-dashed flex flex-col sm:flex-row items-center justify-between gap-4',
-          isDragging && 'border-[var(--primary-color,#0d9488)] bg-teal-500/5'
+          isDragging && 'border-[var(--primary-color,#2B4C6F)] bg-[var(--brand-primary)]/5'
         )}
       >
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-[var(--primary-soft,rgba(20,184,166,0.14))] text-[var(--primary-color,#0d9488)] flex items-center justify-center shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-[var(--primary-soft,rgba(43,76,111,0.10))] text-[var(--primary-color,#2B4C6F)] flex items-center justify-center shrink-0">
             <FileUp className="w-5 h-5" />
           </div>
           <div>
             <p className="text-sm font-bold">{t.translator.dropTitle}</p>
-            <p className="text-xs text-[var(--muted-text,#64748b)]">
+            <p className="text-xs text-[var(--muted-text,#52606D)]">
               {t.translator.dropHint}
             </p>
           </div>
@@ -443,7 +443,7 @@ export const TranslatorPane: React.FC = () => {
               if (f) handleFileSelected(f);
             }}
           />
-          <span className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[var(--surface-border,#e2e6f0)] text-xs font-semibold hover:bg-slate-500/10 transition-colors">
+          <span className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[var(--surface-border,#E5E0D5)] text-xs font-semibold hover:bg-slate-500/10 transition-colors">
             <FileUp className="w-3.5 h-3.5" />
             {t.pdf.openFile}
           </span>

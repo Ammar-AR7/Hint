@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Copy,
   Maximize2,
@@ -75,12 +75,12 @@ export const TranslationPopup: React.FC = () => {
       dir={language === 'ar' ? 'rtl' : 'ltr'}
       className="w-screen h-screen p-2 flex items-start justify-center bg-transparent"
     >
-      <div className="w-full max-w-[380px] rounded-2xl border border-[var(--surface-border,#e2e6f0)] bg-[var(--surface-card,#fcfcfe)]/95 backdrop-blur-xl shadow-2xl p-3.5 space-y-2.5 text-[var(--foreground,#0f172a)]">
+      <div className="w-full max-w-[380px] rounded-2xl border border-[var(--surface-border,#E5E0D5)] bg-[var(--surface-card,#FFFFFF)]/95 backdrop-blur-xl shadow-2xl p-3.5 space-y-2.5 text-[var(--foreground,#1F2933)]">
         {/* Header */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-[var(--primary-color,#0d9488)]" />
-            <span className="text-[11px] font-bold text-[var(--muted-text,#64748b)]">
+            <Sparkles className="w-3.5 h-3.5 text-[var(--primary-color,#2B4C6F)]" />
+            <span className="text-[11px] font-bold text-[var(--muted-text,#52606D)]">
               {t.floating.popupTitle}
             </span>
           </div>
@@ -89,7 +89,7 @@ export const TranslationPopup: React.FC = () => {
               type="button"
               onClick={() => openMainWindow('translator')}
               title={t.floating.expandMain}
-              className="p-1 rounded-lg hover:bg-slate-500/10 text-[var(--muted-text,#64748b)]"
+              className="p-1 rounded-lg hover:bg-slate-500/10 text-[var(--muted-text,#52606D)]"
             >
               <Maximize2 className="w-3.5 h-3.5" />
             </button>
@@ -97,7 +97,7 @@ export const TranslationPopup: React.FC = () => {
               type="button"
               onClick={() => closeFloatingWindow('translation-popup')}
               title={t.common.close}
-              className="p-1 rounded-lg hover:bg-slate-500/10 text-[var(--muted-text,#64748b)]"
+              className="p-1 rounded-lg hover:bg-slate-500/10 text-[var(--muted-text,#52606D)]"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -110,7 +110,7 @@ export const TranslationPopup: React.FC = () => {
             {query}
           </span>
           {phonetic && (
-            <span dir="ltr" className="text-xs font-mono text-[var(--muted-text,#64748b)]">
+            <span dir="ltr" className="text-xs font-mono text-[var(--muted-text,#52606D)]">
               {phonetic}
             </span>
           )}
@@ -123,7 +123,7 @@ export const TranslationPopup: React.FC = () => {
         </p>
 
         {/* Actions */}
-        <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-[var(--surface-border,#e2e6f0)]">
+        <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-[var(--surface-border,#E5E0D5)]">
           <Button size="sm" variant="ghost" onClick={() => speakText(query, 'en')}>
             <Volume2 className="w-3.5 h-3.5" />
           </Button>
@@ -134,7 +134,7 @@ export const TranslationPopup: React.FC = () => {
             <Star
               className={cn(
                 'w-3.5 h-3.5',
-                isFav && 'fill-amber-400 text-amber-400'
+                isFav && 'fill-[var(--brand-accent)] text-[var(--brand-accent)]'
               )}
             />
           </Button>

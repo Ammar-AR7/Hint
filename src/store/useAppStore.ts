@@ -127,8 +127,20 @@ function applyDomPreferences(state: {
   html.lang = state.language;
   html.dir = state.language === 'ar' ? 'rtl' : 'ltr';
   html.classList.toggle('dark', state.theme === 'dark');
-  html.classList.toggle('light', state.theme === 'light');
-  html.setAttribute('data-accent', state.accentColor);
+  html.classList.toggle('light', state.theme !== 'dark');
+  if (state.accentColor.startsWith('#')) {
+    html.removeAttribute('data-accent');
+    html.style.setProperty('--primary-color', state.accentColor);
+    html.style.setProperty('--color-primary', state.accentColor);
+    html.style.setProperty('--brand-primary', state.accentColor);
+    html.style.setProperty('--color-primary-foreground', '#FFFFFF');
+  } else {
+    html.style.removeProperty('--primary-color');
+    html.style.removeProperty('--color-primary');
+    html.style.removeProperty('--brand-primary');
+    html.style.removeProperty('--color-primary-foreground');
+    html.setAttribute('data-accent', state.accentColor);
+  }
   html.setAttribute('data-font-size', String(state.fontSize));
   html.style.setProperty(
     '--font-ar',
@@ -168,10 +180,7 @@ function loadInitialPreferences(): {
       return {
         language: p.language === 'en' ? 'en' : 'ar',
         theme: p.theme === 'dark' ? 'dark' : 'light',
-        accentColor:
-          p.accentColor === 'offline-teal' || p.accentColor === 'hint-amber'
-            ? p.accentColor
-            : 'morning-blue',
+        accentColor: p.accentColor || 'morning-blue',
         fontSize: Number(p.fontSize) || 15,
         arabicFont: p.arabicFont || 'Noto Sans Arabic',
         englishFont: p.englishFont || 'IBM Plex Sans Arabic',

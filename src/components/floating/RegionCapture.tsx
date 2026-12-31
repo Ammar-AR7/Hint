@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ScanText } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { getTranslations } from '@/core/i18n';
@@ -68,11 +68,11 @@ export const RegionCapture: React.FC = () => {
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
-      className="fixed inset-0 bg-slate-950/35 cursor-crosshair select-none overflow-hidden"
+      className="fixed inset-0 bg-[#161B22]/45 cursor-crosshair select-none overflow-hidden"
     >
       {/* Hint pill */}
-      <div className="absolute top-6 left-1/2 -translate-x-1/2 inline-flex items-center gap-2 px-4 py-2 rounded-full bg-slate-900/90 text-white text-xs font-semibold border border-white/15 shadow-xl pointer-events-none">
-        <ScanText className="w-4 h-4 text-teal-400" />
+      <div className="absolute top-6 left-1/2 -translate-x-1/2 inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#1F2630]/95 text-white text-xs font-semibold border border-white/15 shadow-xl pointer-events-none">
+        <ScanText className="w-4 h-4 text-[var(--brand-secondary)]" />
         <span>{t.floating.regionHint}</span>
       </div>
 
@@ -85,11 +85,11 @@ export const RegionCapture: React.FC = () => {
             width: rect.width,
             height: rect.height,
           }}
-          className="absolute border-2 border-teal-400 bg-teal-400/15 pointer-events-none"
+          className="absolute border-2 border-[var(--brand-secondary)] bg-[var(--brand-secondary)]/15 pointer-events-none"
         >
           <div
             dir="ltr"
-            className="absolute -bottom-7 start-0 px-2 py-0.5 rounded-md bg-teal-500 text-white text-[11px] font-mono font-bold shadow"
+            className="absolute -bottom-7 start-0 px-2 py-0.5 rounded-md bg-[var(--brand-primary)] text-white text-[11px] font-mono font-bold shadow"
           >
             {Math.round(rect.width)} × {Math.round(rect.height)}
           </div>

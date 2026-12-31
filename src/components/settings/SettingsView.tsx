@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   BookMarked,
@@ -139,13 +139,13 @@ export const SettingsView: React.FC = () => {
     <div className="space-y-4">
       <div>
         <h2 className="text-xl font-extrabold">{t.settings.title}</h2>
-        <p className="text-xs text-[var(--muted-text,#64748b)] mt-0.5">
+        <p className="text-xs text-[var(--muted-text,#52606D)] mt-0.5">
           {t.settings.subtitle}
         </p>
       </div>
 
       {/* Internal Tabs */}
-      <div className="flex flex-wrap gap-1.5 p-1.5 rounded-2xl border border-[var(--surface-border,#e2e6f0)] bg-[var(--surface-card,#fcfcfe)]">
+      <div className="flex flex-wrap gap-1.5 p-1.5 rounded-2xl border border-[var(--surface-border,#E5E0D5)] bg-[var(--surface-card,#FFFFFF)]">
         {tabs.map(({ id, icon: Icon, label }) => (
           <button
             key={id}
@@ -155,7 +155,7 @@ export const SettingsView: React.FC = () => {
               'flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all',
               tab === id
                 ? 'bg-[var(--primary-color)] text-[var(--color-primary-foreground)] shadow-sm'
-                : 'text-[var(--muted-text,#64748b)] hover:bg-slate-500/10'
+                : 'text-[var(--muted-text,#52606D)] hover:bg-slate-500/10'
             )}
           >
             <Icon className="w-3.5 h-3.5" />
@@ -171,7 +171,7 @@ export const SettingsView: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold">{t.settings.general.language}</h3>
-                <p className="text-xs text-[var(--muted-text,#64748b)]">
+                <p className="text-xs text-[var(--muted-text,#52606D)]">
                   {t.settings.general.languageDesc}
                 </p>
               </div>
@@ -193,10 +193,10 @@ export const SettingsView: React.FC = () => {
               </div>
             </div>
 
-            <div className="border-t border-[var(--surface-border,#e2e6f0)] pt-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="border-t border-[var(--surface-border,#E5E0D5)] pt-4 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold">{t.settings.general.theme}</h3>
-                <p className="text-xs text-[var(--muted-text,#64748b)]">
+                <p className="text-xs text-[var(--muted-text,#52606D)]">
                   {t.settings.general.themeDesc}
                 </p>
               </div>
@@ -218,9 +218,9 @@ export const SettingsView: React.FC = () => {
               </div>
             </div>
 
-            <div className="border-t border-[var(--surface-border,#e2e6f0)] pt-4 space-y-2.5">
+            <div className="border-t border-[var(--surface-border)] pt-4 space-y-2.5">
               <h3 className="text-sm font-bold">{t.settings.general.accentColor}</h3>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {ACCENTS.map((a) => (
                   <button
                     key={a.id}
@@ -229,8 +229,8 @@ export const SettingsView: React.FC = () => {
                     className={cn(
                       'inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all',
                       accentColor === a.id
-                        ? 'border-[var(--foreground,#0f172a)] ring-2 ring-teal-500/30'
-                        : 'border-[var(--surface-border,#e2e6f0)] hover:bg-slate-500/5'
+                        ? 'border-[var(--primary-color)] ring-2 ring-[var(--primary-color)]/25'
+                        : 'border-[var(--surface-border)] hover:bg-slate-500/5'
                     )}
                   >
                     <span
@@ -240,6 +240,28 @@ export const SettingsView: React.FC = () => {
                     <span>{language === 'ar' ? a.labelAr : a.labelEn}</span>
                   </button>
                 ))}
+
+                {/* Custom Color Picker */}
+                <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[var(--surface-border)] text-xs font-semibold cursor-pointer hover:bg-slate-500/5">
+                  <input
+                    type="color"
+                    value={accentColor.startsWith('#') ? accentColor : '#2B4C6F'}
+                    onChange={(e) => setAccentColor(e.target.value)}
+                    className="w-4 h-4 rounded border-0 bg-transparent cursor-pointer p-0"
+                  />
+                  <span>{language === 'ar' ? 'لون مخصص' : 'Custom'}</span>
+                </label>
+
+                {accentColor !== 'morning-blue' && (
+                  <button
+                    type="button"
+                    onClick={() => setAccentColor('morning-blue')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs text-[var(--muted-text)] hover:text-[var(--text-primary)] hover:bg-slate-500/10"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{language === 'ar' ? 'الافتراضي' : 'Reset'}</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -276,14 +298,49 @@ export const SettingsView: React.FC = () => {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-semibold text-[var(--color-title)]">
-                    {language === 'ar' ? 'خط النصوص العربية' : 'Arabic Font'}
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-semibold text-[var(--color-title)]">
+                      {language === 'ar' ? 'خط النصوص العربية' : 'Arabic Font'}
+                    </label>
+                    <label className="text-[11px] font-semibold text-[var(--primary-color)] hover:underline cursor-pointer">
+                      <input
+                        type="file"
+                        accept=".ttf,.otf,.woff,.woff2"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const name = file.name.replace(/\.(ttf|otf|woff2?)$/i, '');
+                          try {
+                            const buf = await file.arrayBuffer();
+                            const face = new FontFace(name, buf);
+                            await face.load();
+                            document.fonts.add(face);
+                            setArabicFont(name);
+                            pushToast(
+                              language === 'ar' ? `تم إضافة وتطبيق الخط العربي: ${name}` : `Loaded Arabic font: ${name}`,
+                              'success'
+                            );
+                          } catch {
+                            pushToast(
+                              language === 'ar' ? 'تعذّر تحميل ملف الخط' : 'Failed to load font file',
+                              'error'
+                            );
+                          }
+                          e.target.value = '';
+                        }}
+                      />
+                      {language === 'ar' ? '+ خط من جهازي' : '+ Import font'}
+                    </label>
+                  </div>
                   <select
                     value={arabicFont}
                     onChange={(e) => setArabicFont(e.target.value as ArabicFontFamily)}
                     className="w-full h-10 rounded-xl border border-[var(--surface-border)] bg-[var(--background)] px-3 text-sm text-[var(--color-title)] focus:border-[var(--primary-color)] focus:outline-none focus:ring-2 focus:ring-[var(--primary-color)]/25"
                   >
+                    {!ARABIC_FONTS.some((f) => f.id === arabicFont) && (
+                      <option value={arabicFont}>{arabicFont} ({language === 'ar' ? 'مخصص' : 'Custom'})</option>
+                    )}
                     {ARABIC_FONTS.map((f) => (
                       <option key={f.id} value={f.id}>
                         {f.label}
@@ -293,14 +350,49 @@ export const SettingsView: React.FC = () => {
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-semibold text-[var(--color-title)]">
-                    {language === 'ar' ? 'خط النصوص الإنجليزية' : 'English Font'}
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-semibold text-[var(--color-title)]">
+                      {language === 'ar' ? 'خط النصوص الإنجليزية' : 'English Font'}
+                    </label>
+                    <label className="text-[11px] font-semibold text-[var(--primary-color)] hover:underline cursor-pointer">
+                      <input
+                        type="file"
+                        accept=".ttf,.otf,.woff,.woff2"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const name = file.name.replace(/\.(ttf|otf|woff2?)$/i, '');
+                          try {
+                            const buf = await file.arrayBuffer();
+                            const face = new FontFace(name, buf);
+                            await face.load();
+                            document.fonts.add(face);
+                            setEnglishFont(name);
+                            pushToast(
+                              language === 'ar' ? `تم إضافة وتطبيق الخط الإنجليزي: ${name}` : `Loaded English font: ${name}`,
+                              'success'
+                            );
+                          } catch {
+                            pushToast(
+                              language === 'ar' ? 'تعذّر تحميل ملف الخط' : 'Failed to load font file',
+                              'error'
+                            );
+                          }
+                          e.target.value = '';
+                        }}
+                      />
+                      {language === 'ar' ? '+ خط من جهازي' : '+ Import font'}
+                    </label>
+                  </div>
                   <select
                     value={englishFont}
                     onChange={(e) => setEnglishFont(e.target.value as EnglishFontFamily)}
                     className="w-full h-10 rounded-xl border border-[var(--surface-border)] bg-[var(--background)] px-3 text-sm text-[var(--color-title)] focus:border-[var(--primary-color)] focus:outline-none focus:ring-2 focus:ring-[var(--primary-color)]/25"
                   >
+                    {!ENGLISH_FONTS.some((f) => f.id === englishFont) && (
+                      <option value={englishFont}>{englishFont} ({language === 'ar' ? 'مخصص' : 'Custom'})</option>
+                    )}
                     {ENGLISH_FONTS.map((f) => (
                       <option key={f.id} value={f.id}>
                         {f.label}
@@ -331,7 +423,7 @@ export const SettingsView: React.FC = () => {
               </div>
             </div>
 
-            <div className="border-t border-[var(--surface-border,#e2e6f0)] pt-4">
+            <div className="border-t border-[var(--surface-border,#E5E0D5)] pt-4">
               <Switch
                 checked={autostart}
                 onChange={setAutostart}
@@ -350,7 +442,7 @@ export const SettingsView: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold">{t.settings.shortcuts.title}</h3>
-              <p className="text-xs text-[var(--muted-text,#64748b)]">
+              <p className="text-xs text-[var(--muted-text,#52606D)]">
                 {t.settings.shortcuts.desc}
               </p>
             </div>
@@ -369,8 +461,8 @@ export const SettingsView: React.FC = () => {
                   className={cn(
                     'flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border',
                     kb.conflictWith
-                      ? 'border-amber-500/50 bg-amber-500/5'
-                      : 'border-[var(--surface-border,#e2e6f0)] bg-slate-500/5'
+                      ? 'border-[var(--brand-accent)]/50 bg-[var(--brand-accent)]/10'
+                      : 'border-[var(--surface-border,#E5E0D5)] bg-slate-500/5'
                   )}
                 >
                   <div className="space-y-0.5">
@@ -378,7 +470,7 @@ export const SettingsView: React.FC = () => {
                       {t.settings.shortcuts.actions[kb.action]}
                     </p>
                     {kb.conflictWith && (
-                      <p className="text-[11px] text-amber-600 dark:text-amber-400 inline-flex items-center gap-1 font-semibold">
+                      <p className="text-[11px] text-[var(--brand-accent)] inline-flex items-center gap-1 font-semibold">
                         <AlertTriangle className="w-3 h-3" />
                         {t.settings.shortcuts.conflictWarning}
                       </p>
@@ -391,10 +483,10 @@ export const SettingsView: React.FC = () => {
                       onClick={() => setCapturingAction(isCapturing ? null : kb.action)}
                       onKeyDown={(e) => isCapturing && handleShortcutKeyDown(e, kb.action)}
                       className={cn(
-                        'min-w-[140px] px-3 py-1.5 rounded-xl border font-mono text-xs font-bold text-center transition-colors focus:outline-none focus:ring-2 focus:ring-teal-500/40',
+                        'min-w-[140px] px-3 py-1.5 rounded-xl border font-mono text-xs font-bold text-center transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/40',
                         isCapturing
-                          ? 'border-[var(--primary-color,#0d9488)] bg-teal-500/10 text-[var(--primary-color,#0d9488)]'
-                          : 'border-[var(--surface-border,#e2e6f0)] bg-[var(--surface-card,#fcfcfe)]'
+                          ? 'border-[var(--primary-color,#2B4C6F)] bg-[var(--brand-primary)]/10 text-[var(--primary-color,#2B4C6F)]'
+                          : 'border-[var(--surface-border,#E5E0D5)] bg-[var(--surface-card,#FFFFFF)]'
                       )}
                     >
                       {isCapturing ? t.settings.shortcuts.pressKeys : kb.shortcut}
@@ -431,7 +523,7 @@ export const SettingsView: React.FC = () => {
               className="w-full"
             />
 
-            <div className="border-t border-[var(--surface-border,#e2e6f0)] pt-4">
+            <div className="border-t border-[var(--surface-border,#E5E0D5)] pt-4">
               <Switch
                 checked={typing.wordSegmentation}
                 onChange={(checked) => updateTyping({ wordSegmentation: checked })}
@@ -441,7 +533,7 @@ export const SettingsView: React.FC = () => {
               />
             </div>
 
-            <div className="border-t border-[var(--surface-border,#e2e6f0)] pt-4 space-y-2.5">
+            <div className="border-t border-[var(--surface-border,#E5E0D5)] pt-4 space-y-2.5">
               <h3 className="text-sm font-bold">{t.settings.typing.codeAwareTitle}</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {(
@@ -465,12 +557,12 @@ export const SettingsView: React.FC = () => {
                     className={cn(
                       'p-3.5 rounded-xl border text-start space-y-1 transition-all',
                       typing.codeAwareMode === mode
-                        ? 'border-[var(--primary-color,#0d9488)] bg-[var(--primary-soft,rgba(20,184,166,0.12))]'
-                        : 'border-[var(--surface-border,#e2e6f0)] hover:bg-slate-500/5'
+                        ? 'border-[var(--primary-color,#2B4C6F)] bg-[var(--primary-soft,rgba(20,184,166,0.12))]'
+                        : 'border-[var(--surface-border,#E5E0D5)] hover:bg-slate-500/5'
                     )}
                   >
                     <p className="text-xs font-bold">{title}</p>
-                    <p className="text-[11px] text-[var(--muted-text,#64748b)] leading-relaxed">
+                    <p className="text-[11px] text-[var(--muted-text,#52606D)] leading-relaxed">
                       {desc}
                     </p>
                   </button>
@@ -482,7 +574,7 @@ export const SettingsView: React.FC = () => {
           <Card className="p-5 space-y-3">
             <div>
               <h3 className="text-sm font-bold">{t.settings.typing.appRulesTitle}</h3>
-              <p className="text-xs text-[var(--muted-text,#64748b)]">
+              <p className="text-xs text-[var(--muted-text,#52606D)]">
                 {t.settings.typing.appRulesDesc}
               </p>
             </div>
@@ -490,7 +582,7 @@ export const SettingsView: React.FC = () => {
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
-                  <tr className="border-b border-[var(--surface-border,#e2e6f0)] text-[var(--muted-text,#64748b)]">
+                  <tr className="border-b border-[var(--surface-border,#E5E0D5)] text-[var(--muted-text,#52606D)]">
                     <th className="py-2 text-start font-semibold">
                       {t.settings.typing.appColumn}
                     </th>
@@ -506,14 +598,14 @@ export const SettingsView: React.FC = () => {
                   {appRules.map((rule) => (
                     <tr
                       key={rule.id}
-                      className="border-b border-[var(--surface-border,#e2e6f0)]/60 last:border-b-0"
+                      className="border-b border-[var(--surface-border,#E5E0D5)]/60 last:border-b-0"
                     >
                       <td className="py-2.5 font-semibold">{rule.displayName}</td>
-                      <td dir="ltr" className="py-2.5 font-mono text-[var(--muted-text,#64748b)] text-start">
+                      <td dir="ltr" className="py-2.5 font-mono text-[var(--muted-text,#52606D)] text-start">
                         {rule.processName}
                       </td>
                       <td className="py-2.5 text-end">
-                        <div className="inline-flex rounded-lg border border-[var(--surface-border,#e2e6f0)] overflow-hidden">
+                        <div className="inline-flex rounded-lg border border-[var(--surface-border,#E5E0D5)] overflow-hidden">
                           {(
                             [
                               ['allow', t.settings.typing.allow],
@@ -532,10 +624,10 @@ export const SettingsView: React.FC = () => {
                                 'px-2.5 py-1 text-[11px] font-semibold transition-colors',
                                 rule.mode === mode
                                   ? mode === 'allow'
-                                    ? 'bg-emerald-500 text-white'
+                                    ? 'bg-[var(--brand-secondary)] text-white'
                                     : mode === 'block'
                                     ? 'bg-rose-500 text-white'
-                                    : 'bg-teal-500 text-white'
+                                    : 'bg-[var(--brand-primary)] text-white'
                                   : 'hover:bg-slate-500/10'
                               )}
                             >
@@ -559,7 +651,7 @@ export const SettingsView: React.FC = () => {
           <Card className="p-5 space-y-4">
             <div>
               <h3 className="text-sm font-bold">{t.settings.glossary.title}</h3>
-              <p className="text-xs text-[var(--muted-text,#64748b)]">
+              <p className="text-xs text-[var(--muted-text,#52606D)]">
                 {t.settings.glossary.desc}
               </p>
             </div>
@@ -629,7 +721,7 @@ export const SettingsView: React.FC = () => {
                     <span dir="auto" className="font-bold">
                       {entry.term}
                     </span>
-                    <span className="text-[var(--muted-text,#64748b)]">→</span>
+                    <span className="text-[var(--muted-text,#52606D)]">→</span>
                     <span dir="auto" className="text-[var(--primary-color)] font-semibold">
                       {entry.preferredTranslation}
                     </span>

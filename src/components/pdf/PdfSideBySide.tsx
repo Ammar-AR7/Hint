@@ -1,4 +1,4 @@
-﻿import React, { useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -66,7 +66,7 @@ export const PdfSideBySide: React.FC = () => {
     <div className="space-y-4 h-full flex flex-col">
       <div>
         <h2 className="text-xl font-extrabold">{t.pdf.title}</h2>
-        <p className="text-xs text-[var(--muted-text,#64748b)] mt-0.5">
+        <p className="text-xs text-[var(--muted-text,#52606D)] mt-0.5">
           {t.pdf.subtitle}
         </p>
       </div>
@@ -74,7 +74,7 @@ export const PdfSideBySide: React.FC = () => {
       {/* Toolbar */}
       <Card className="p-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
-          <FileText className="w-4 h-4 text-[var(--primary-color,#0d9488)] shrink-0" />
+          <FileText className="w-4 h-4 text-[var(--primary-color,#2B4C6F)] shrink-0" />
           <span className="text-sm font-bold truncate max-w-[200px]">{fileName}</span>
           <Badge variant="neutral">{t.pdf.sampleNotice}</Badge>
         </div>
@@ -93,13 +93,13 @@ export const PdfSideBySide: React.FC = () => {
                 }
               }}
             />
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--surface-border,#e2e6f0)] text-xs font-semibold hover:bg-slate-500/10">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--surface-border,#E5E0D5)] text-xs font-semibold hover:bg-slate-500/10">
               {t.pdf.openFile}
             </span>
           </label>
 
           {/* Page Navigation */}
-          <div className="flex items-center gap-1 px-2 py-1 rounded-xl border border-[var(--surface-border,#e2e6f0)] text-xs font-semibold">
+          <div className="flex items-center gap-1 px-2 py-1 rounded-xl border border-[var(--surface-border,#E5E0D5)] text-xs font-semibold">
             <button
               type="button"
               disabled={pageIdx === 0}
@@ -124,7 +124,7 @@ export const PdfSideBySide: React.FC = () => {
           </div>
 
           {/* Zoom */}
-          <div className="flex items-center gap-1 px-2 py-1 rounded-xl border border-[var(--surface-border,#e2e6f0)] text-xs font-semibold">
+          <div className="flex items-center gap-1 px-2 py-1 rounded-xl border border-[var(--surface-border,#E5E0D5)] text-xs font-semibold">
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(70, z - 10))}
@@ -143,8 +143,8 @@ export const PdfSideBySide: React.FC = () => {
           </div>
 
           {/* Synced Scroll toggle */}
-          <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl border border-[var(--surface-border,#e2e6f0)]">
-            <Link2 className="w-3.5 h-3.5 text-[var(--primary-color,#0d9488)]" />
+          <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl border border-[var(--surface-border,#E5E0D5)]">
+            <Link2 className="w-3.5 h-3.5 text-[var(--primary-color,#2B4C6F)]" />
             <span className="text-xs font-semibold">{t.pdf.syncedScroll}</span>
             <Switch checked={syncedScroll} onChange={setSyncedScroll} />
           </div>
@@ -156,7 +156,7 @@ export const PdfSideBySide: React.FC = () => {
               {t.pdf.exportMenu}
             </Button>
             {exportOpen && (
-              <div className="absolute end-0 mt-1.5 w-52 rounded-xl border border-[var(--surface-border,#e2e6f0)] bg-[var(--surface-card,#fcfcfe)] shadow-xl p-1.5 z-30 space-y-0.5 text-xs">
+              <div className="absolute end-0 mt-1.5 w-52 rounded-xl border border-[var(--surface-border,#E5E0D5)] bg-[var(--surface-card,#FFFFFF)] shadow-xl p-1.5 z-30 space-y-0.5 text-xs">
                 {(
                   [
                     ['bilingual', 'pdf', t.pdf.bilingualPdf],
@@ -185,7 +185,7 @@ export const PdfSideBySide: React.FC = () => {
       {/* Side-by-side panes */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 flex-1 min-h-[380px]">
         <Card className="p-0 overflow-hidden flex flex-col">
-          <div className="px-4 py-2.5 border-b border-[var(--surface-border,#e2e6f0)] bg-slate-500/5 text-xs font-bold flex items-center justify-between">
+          <div className="px-4 py-2.5 border-b border-[var(--surface-border,#E5E0D5)] bg-slate-500/5 text-xs font-bold flex items-center justify-between">
             <span>{t.pdf.originalPane}</span>
             <Badge variant="neutral">LTR</Badge>
           </div>
@@ -201,7 +201,7 @@ export const PdfSideBySide: React.FC = () => {
         </Card>
 
         <Card className="p-0 overflow-hidden flex flex-col">
-          <div className="px-4 py-2.5 border-b border-[var(--surface-border,#e2e6f0)] bg-slate-500/5 text-xs font-bold flex items-center justify-between">
+          <div className="px-4 py-2.5 border-b border-[var(--surface-border,#E5E0D5)] bg-slate-500/5 text-xs font-bold flex items-center justify-between">
             <span>{t.pdf.translatedPane}</span>
             <Badge variant="primary">RTL</Badge>
           </div>
