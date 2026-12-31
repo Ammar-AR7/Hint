@@ -315,7 +315,10 @@ mod win_hotkeys {
                 },
             },
         };
+        // Release Alt/Shift first so Windows receives clean Ctrl+C instead of Ctrl+Alt+C
         let inputs = [
+            key_ev(VK_MENU, true),
+            key_ev(VK_SHIFT, true),
             key_ev(VK_CONTROL, false),
             key_ev(VIRTUAL_KEY(0x43), false),
             key_ev(VIRTUAL_KEY(0x43), true),
@@ -333,9 +336,9 @@ mod win_hotkeys {
     ) -> LRESULT {
         if code >= 0 {
             let btn = match wparam.0 as u32 {
-                WM_LBUTTONDOWN => Some("left"),
-                WM_RBUTTONDOWN => Some("right"),
-                WM_MBUTTONDOWN => Some("middle"),
+                WM_LBUTTONDOWN => Some("leftclick"),
+                WM_RBUTTONDOWN => Some("rightclick"),
+                WM_MBUTTONDOWN => Some("middleclick"),
                 _ => None,
             };
             if let Some(btn_name) = btn {
