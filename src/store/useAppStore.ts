@@ -132,14 +132,14 @@ function applyDomPreferences(state: {
   html.setAttribute('data-font-size', String(state.fontSize));
   html.style.setProperty(
     '--font-ar',
-    `'${state.arabicFont}', 'Cairo', 'Segoe UI', Tahoma, system-ui, sans-serif`
+    `'${state.arabicFont}', 'Noto Sans Arabic', 'IBM Plex Sans Arabic', Tahoma, system-ui, sans-serif`
   );
   html.style.setProperty(
     '--font-en',
-    `'${state.englishFont}', 'Inter', 'Segoe UI', system-ui, sans-serif`
+    `'${state.englishFont}', 'IBM Plex Sans Arabic', 'Inter', system-ui, sans-serif`
   );
   try {
-    localStorage.setItem('hint-ui-preferences', JSON.stringify(state));
+    localStorage.setItem('hint-ui-preferences-v2', JSON.stringify(state));
   } catch {
     // ignore storage quota errors
   }
@@ -155,23 +155,26 @@ function loadInitialPreferences(): {
 } {
   const defaults = {
     language: 'ar' as Language,
-    theme: 'dark' as ThemeMode,
-    accentColor: 'teal' as AccentColor,
+    theme: 'light' as ThemeMode,
+    accentColor: 'morning-blue' as AccentColor,
     fontSize: 15,
-    arabicFont: 'Cairo' as ArabicFontFamily,
-    englishFont: 'Inter' as EnglishFontFamily,
+    arabicFont: 'Noto Sans Arabic' as ArabicFontFamily,
+    englishFont: 'IBM Plex Sans Arabic' as EnglishFontFamily,
   };
   try {
-    const raw = localStorage.getItem('hint-ui-preferences');
+    const raw = localStorage.getItem('hint-ui-preferences-v2');
     if (raw) {
       const p = JSON.parse(raw);
       return {
         language: p.language === 'en' ? 'en' : 'ar',
-        theme: p.theme === 'light' ? 'light' : 'dark',
-        accentColor: p.accentColor || 'teal',
+        theme: p.theme === 'dark' ? 'dark' : 'light',
+        accentColor:
+          p.accentColor === 'offline-teal' || p.accentColor === 'hint-amber'
+            ? p.accentColor
+            : 'morning-blue',
         fontSize: Number(p.fontSize) || 15,
-        arabicFont: p.arabicFont || 'Cairo',
-        englishFont: p.englishFont || 'Inter',
+        arabicFont: p.arabicFont || 'Noto Sans Arabic',
+        englishFont: p.englishFont || 'IBM Plex Sans Arabic',
       };
     }
   } catch {

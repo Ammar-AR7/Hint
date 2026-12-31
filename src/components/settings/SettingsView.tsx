@@ -25,30 +25,27 @@ import type {
 type SettingsTab = 'general' | 'shortcuts' | 'typing' | 'glossary';
 
 const ACCENTS: Array<{ id: AccentColor; color: string; labelAr: string; labelEn: string }> = [
-  { id: 'teal', color: '#14b8a6', labelAr: 'فيروزي', labelEn: 'Teal' },
-  { id: 'cyan', color: '#06b6d4', labelAr: 'سماوي بحري', labelEn: 'Cyan' },
-  { id: 'emerald', color: '#10b981', labelAr: 'زمردي', labelEn: 'Emerald' },
-  { id: 'indigo', color: '#6366f1', labelAr: 'نيلي', labelEn: 'Indigo' },
-  { id: 'violet', color: '#8b5cf6', labelAr: 'بنفسجي', labelEn: 'Violet' },
-  { id: 'rose', color: '#f43f5e', labelAr: 'وردي', labelEn: 'Rose' },
-  { id: 'amber', color: '#f59e0b', labelAr: 'كهرماني', labelEn: 'Amber' },
+  { id: 'morning-blue', color: '#2B4C6F', labelAr: 'أزرق الصباح العميق (الافتراضي)', labelEn: 'Deep Morning Blue' },
+  { id: 'offline-teal', color: '#3B8070', labelAr: 'تيل العمل أوفلاين', labelEn: 'Calm Offline Teal' },
+  { id: 'hint-amber', color: '#D99B52', labelAr: 'كهرمان التلميح الدافئ', labelEn: 'Warm Hint Amber' },
 ];
 
 const ARABIC_FONTS: Array<{ id: ArabicFontFamily; label: string }> = [
-  { id: 'Cairo', label: 'Cairo (القاهرة — حديث وواضح)' },
-  { id: 'Tajawal', label: 'Tajawal (تجول — أنيق وخفيف)' },
-  { id: 'IBM Plex Sans Arabic', label: 'IBM Plex Sans Arabic (تقني)' },
-  { id: 'Noto Sans Arabic', label: 'Noto Sans Arabic' },
-  { id: 'Segoe UI', label: 'Segoe UI (ويندوز الافتراضي)' },
-  { id: 'Tahoma', label: 'Tahoma (كلاسيكي)' },
+  { id: 'Noto Sans Arabic', label: 'Noto Sans Arabic (الافتراضي للنصوص والترجمة)' },
+  { id: 'IBM Plex Sans Arabic', label: 'IBM Plex Sans Arabic (الافتراضي للعناوين والواجهة)' },
+  { id: 'Cairo', label: 'Cairo (القاهرة)' },
+  { id: 'Tajawal', label: 'Tajawal (تجول)' },
+  { id: 'Segoe UI', label: 'Segoe UI (ويندوز)' },
+  { id: 'Tahoma', label: 'Tahoma' },
 ];
 
 const ENGLISH_FONTS: Array<{ id: EnglishFontFamily; label: string }> = [
+  { id: 'IBM Plex Sans Arabic', label: 'IBM Plex Sans (Official UI)' },
   { id: 'Inter', label: 'Inter (Modern & Clean)' },
-  { id: 'Plus Jakarta Sans', label: 'Plus Jakarta Sans (Sleek)' },
+  { id: 'Plus Jakarta Sans', label: 'Plus Jakarta Sans' },
   { id: 'Segoe UI', label: 'Segoe UI (Windows Native)' },
   { id: 'Roboto', label: 'Roboto' },
-  { id: 'JetBrains Mono', label: 'JetBrains Mono (Code Style)' },
+  { id: 'JetBrains Mono', label: 'JetBrains Mono (Code & Phonetics)' },
   { id: 'system-ui', label: 'System Default' },
 ];
 

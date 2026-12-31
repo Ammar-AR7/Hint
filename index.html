@@ -1,13 +1,14 @@
 <!doctype html>
-<html lang="ar" dir="rtl" class="dark" data-accent="teal">
+<html lang="ar" dir="rtl" class="light" data-accent="morning-blue">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Hint — مساعد الترجمة والقاموس الذكي</title>
+    <link rel="icon" type="image/png" href="/hint-icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Tajawal:wght@400;500;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Arabic:wght@400;500;600;700&family=Cairo:wght@400;600;700&family=Tajawal:wght@400;500;700&display=swap"
       rel="stylesheet"
     />
     <script>
@@ -24,34 +25,30 @@
             root.style.setProperty('--background', 'transparent');
             root.classList.add('hint-overlay');
           }
-          var raw = localStorage.getItem('hint-ui-preferences');
+          var raw = localStorage.getItem('hint-ui-preferences-v2');
           if (raw) {
             var parsed = JSON.parse(raw);
             var st = parsed && parsed.state ? parsed.state : parsed;
             var lang = st && st.language === 'en' ? 'en' : 'ar';
-            var theme = st && st.theme ? st.theme : 'dark';
-            var accent = st && st.accentColor ? st.accentColor : 'teal';
+            var theme = st && st.theme === 'dark' ? 'dark' : 'light';
+            var accent = st && st.accentColor ? st.accentColor : 'morning-blue';
             var fontSize = st && st.fontSize ? String(st.fontSize) : '15';
             root.setAttribute('lang', lang);
             root.setAttribute('dir', lang === 'ar' ? 'rtl' : 'ltr');
             root.setAttribute('data-font-size', fontSize);
-            root.classList.toggle('dark', theme !== 'light');
-            root.classList.toggle('light', theme === 'light');
-            if (accent && accent.startsWith('#')) {
-              root.style.setProperty('--primary-color', accent);
-            } else if (accent) {
-              root.setAttribute('data-accent', accent);
-            }
+            root.classList.toggle('dark', theme === 'dark');
+            root.classList.toggle('light', theme !== 'dark');
+            root.setAttribute('data-accent', accent);
             if (st && st.arabicFont) {
               root.style.setProperty(
                 '--font-ar',
-                "'" + st.arabicFont + "', 'Cairo', 'Segoe UI', Tahoma, system-ui, sans-serif"
+                "'" + st.arabicFont + "', 'Noto Sans Arabic', 'IBM Plex Sans Arabic', system-ui, sans-serif"
               );
             }
             if (st && st.englishFont) {
               root.style.setProperty(
                 '--font-en',
-                "'" + st.englishFont + "', 'Inter', 'Segoe UI', system-ui, sans-serif"
+                "'" + st.englishFont + "', 'IBM Plex Sans Arabic', 'Inter', system-ui, sans-serif"
               );
             }
             if (isOverlay) {

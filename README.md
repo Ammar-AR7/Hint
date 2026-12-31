@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src-tauri/icons/128x128@2x.png" width="96" height="96" alt="Hint Logo" />
+  <img src="public/hint-logo.jpg" width="320" alt="Hint Logo" />
 </p>
 
 # Hint — المترجم الفوري، القاموس الشامل، ومساعد الكتابة الذكي (100% Offline)
