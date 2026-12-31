@@ -19,7 +19,7 @@ function Build-Lite {
     try {
         npm run build
         if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
-        npx tauri build --bundles nsis
+        npx tauri build --bundles nsis --ignore-version-mismatches
         if ($LASTEXITCODE -ne 0) { throw "Tauri Lite build failed" }
 
         $nsisDir = Join-Path $tauriDir "target\release\bundle\nsis"
@@ -58,17 +58,18 @@ function Build-Full {
         smart_routing = $true
         installed_tiers = @("mozilla")
     } | ConvertTo-Json -Depth 4
-    Set-Content -Path $tmpManifest -Value $fullManifest -Encoding UTF8
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($tmpManifest, $fullManifest, $utf8NoBom)
     $json.bundle.resources."../models/manifest.full.json" = "models/manifest.json"
     $json.bundle.resources.Remove("../models/manifest.json")
 
     try {
-        $json | ConvertTo-Json -Depth 10 | Set-Content -Path $tauriConf -Encoding UTF8
+        [System.IO.File]::WriteAllText($tauriConf, ($json | ConvertTo-Json -Depth 10), $utf8NoBom)
         Push-Location $root
         try {
             npm run build
             if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
-            npx tauri build --bundles nsis
+            npx tauri build --bundles nsis --ignore-version-mismatches
             if ($LASTEXITCODE -ne 0) { throw "Tauri Full build failed" }
 
             $nsisDir = Join-Path $tauriDir "target\release\bundle\nsis"
@@ -84,7 +85,7 @@ function Build-Full {
             Pop-Location
         }
     } finally {
-        Set-Content -Path $tauriConf -Value $originalConf -Encoding UTF8
+        [System.IO.File]::WriteAllText($tauriConf, $originalConf, $utf8NoBom)
         Remove-Item $tmpManifest -ErrorAction SilentlyContinue
     }
 }
