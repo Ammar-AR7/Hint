@@ -478,9 +478,10 @@ mod win_hotkeys {
             ID_INSTANT_TRANSLATE => {
                 let app_clone = app.clone();
                 std::thread::spawn(move || {
-                    // Capture selected text FIRST via clean Ctrl+C before showing popup
+                    // Wait briefly for Alt+Click release, then send clean Ctrl+C
+                    std::thread::sleep(std::time::Duration::from_millis(120));
                     send_ctrl_c();
-                    std::thread::sleep(std::time::Duration::from_millis(160));
+                    std::thread::sleep(std::time::Duration::from_millis(180));
                     let mut ps = std::process::Command::new("powershell");
                     ps.args(["-NoProfile", "-Command", "Get-Clipboard -Raw"]);
                     #[cfg(target_os = "windows")]
@@ -496,7 +497,13 @@ mod win_hotkeys {
 
                     window_mgr::show_translation_popup_at_cursor(&app_clone, None, None);
                     if !text.is_empty() {
-                        std::thread::sleep(std::time::Duration::from_millis(80));
+                        let json_text = serde_json::to_string(&text).unwrap_or_else(|_| "\"\"".into());
+                        let app_eval = app_clone.clone();
+                        let _ = app_clone.run_on_main_thread(move || {
+                            if let Some(win) = app_eval.get_webview_window(window_mgr::WIN_TRANSLATION_POPUP) {
+                                let _ = win.eval(&format!("window.__hintTranslate && window.__hintTranslate({json_text});"));
+                            }
+                        });
                         let _ = app_clone.emit(
                             "hint://instant-translate-text",
                             serde_json::json!({ "text": text }),

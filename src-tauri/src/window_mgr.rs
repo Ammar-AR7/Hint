@@ -64,7 +64,7 @@ pub fn hide_window(app: &AppHandle, label: &str) {
     });
 }
 
-/// Shows the floating translation popup near the cursor WITHOUT stealing focus.
+/// Shows the floating translation popup near the cursor with interactive controls working.
 pub fn show_translation_popup_at_cursor(app: &AppHandle, x: Option<i32>, y: Option<i32>) {
     let cursor = get_cursor_position();
     let target_x = x.unwrap_or(cursor.x + 14);
@@ -75,7 +75,9 @@ pub fn show_translation_popup_at_cursor(app: &AppHandle, x: Option<i32>, y: Opti
         if let Some(win) = app_c.get_webview_window(WIN_TRANSLATION_POPUP) {
             let (clamped_x, clamped_y) = clamp_to_screen(target_x, target_y, 380, 260);
             let _ = win.set_position(PhysicalPosition::new(clamped_x, clamped_y));
-            show_window_no_activate(&win);
+            let _ = win.set_always_on_top(true);
+            let _ = win.show();
+            let _ = win.set_focus();
         }
     });
 }

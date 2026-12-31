@@ -67,6 +67,13 @@ export const TranslationPopup: React.FC = () => {
     const q = params.get('q');
     if (q) void runLookup(q);
 
+    // Direct global hook called by Rust win.eval for zero-race text delivery
+    (window as unknown as { __hintTranslate?: (t: string) => void }).__hintTranslate = (
+      text: string
+    ) => {
+      if (text && text.trim()) void runLookup(text);
+    };
+
     if (!isTauriRuntime()) return;
     let unlisten: (() => void) | undefined;
     void listen<{ text: string }>('hint://instant-translate-text', (event) => {
@@ -78,6 +85,7 @@ export const TranslationPopup: React.FC = () => {
     });
     return () => {
       if (unlisten) unlisten();
+      delete (window as unknown as { __hintTranslate?: (t: string) => void }).__hintTranslate;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
