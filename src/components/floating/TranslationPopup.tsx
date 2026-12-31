@@ -10,8 +10,10 @@ import {
 import { Badge, Button, cn } from '@/shared/ui';
 import { useAppStore } from '@/store/useAppStore';
 import { getTranslations } from '@/core/i18n';
+import { listen } from '@tauri-apps/api/event';
 import {
   closeFloatingWindow,
+  isTauriRuntime,
   openMainWindow,
   searchDictionary,
   speakText,
@@ -28,37 +30,56 @@ export const TranslationPopup: React.FC = () => {
   const [badgeLabel, setBadgeLabel] = useState('[adj]');
   const [isFav, setIsFav] = useState(false);
 
+  const runLookup = async (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    setQuery(clean);
+    setTranslation(language === 'ar' ? 'جارٍ الترجمة...' : 'Translating...');
+    const isArabic = /[\u0600-\u06FF]/.test(clean);
+    const dict = await searchDictionary(clean, 'all');
+    if (dict.acronymEntry) {
+      const first = dict.acronymEntry.meanings[0];
+      setTranslation(`${first.arTranslation} (${first.fullForm})`);
+      setBadgeLabel(first.domainAr);
+      setPhonetic('');
+      return;
+    }
+    if (dict.dictionaryEntry && clean.split(/\s+/).length <= 3) {
+      const first = dict.dictionaryEntry.exactSenses[0];
+      setTranslation(first.arTranslation);
+      setBadgeLabel(`[${first.pos}]`);
+      setPhonetic(dict.dictionaryEntry.phonetic ?? '');
+      return;
+    }
+    const res = await translateText({
+      text: clean,
+      sourceLang: 'auto',
+      targetLang: isArabic ? 'en' : 'ar',
+      source: 'popup',
+    });
+    setTranslation(res.translatedText);
+    setBadgeLabel(res.engineUsed);
+    setPhonetic('');
+  };
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const q = params.get('q');
-    if (!q) return;
-    setQuery(q);
-    (async () => {
-      const dict = await searchDictionary(q, 'all');
-      if (dict.acronymEntry) {
-        const first = dict.acronymEntry.meanings[0];
-        setTranslation(`${first.arTranslation} (${first.fullForm})`);
-        setBadgeLabel(first.domainAr);
-        setPhonetic('');
-        return;
+    if (q) void runLookup(q);
+
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | undefined;
+    void listen<{ text: string }>('hint://instant-translate-text', (event) => {
+      if (event.payload?.text) {
+        void runLookup(event.payload.text);
       }
-      if (dict.dictionaryEntry) {
-        const first = dict.dictionaryEntry.exactSenses[0];
-        setTranslation(first.arTranslation);
-        setBadgeLabel(`[${first.pos}]`);
-        setPhonetic(dict.dictionaryEntry.phonetic ?? '');
-        return;
-      }
-      const res = await translateText({
-        text: q,
-        sourceLang: 'auto',
-        targetLang: 'ar',
-        source: 'popup',
-      });
-      setTranslation(res.translatedText);
-      setBadgeLabel(res.engineUsed);
-      setPhonetic('');
-    })();
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleCopy = async () => {

@@ -220,7 +220,7 @@ export const TranslatorPane: React.FC = () => {
             </span>
             <span className="text-[var(--text-primary)]/85">
               {language === 'ar'
-                ? 'ملفات النموذج متوفرة على القرص. يعمل الآن القاموس الفوري، ذاكرة الترجمة، حماية الأكواد، والمعجم الشخصي (محرك الاستدلال العصبي ONNX/GGUF غير مدمج في هذه النسخة بعد).'
+                ? 'ملفات النموذج متوفرة على القرص. يعمل الآن القاموس الفوري، ذاكرة الترجمة، حماية الأكواد، والمعجم الشخصي (محرك تشغيل النماذج اللغوية ONNX/GGUF غير مدمج في هذه النسخة بعد).'
                 : 'Model files are installed locally. Instant SQLite dictionary, cache, Code Shield, and glossary are active (neural ONNX/GGUF inference runtime is not yet linked in this build).'}
             </span>
           </div>

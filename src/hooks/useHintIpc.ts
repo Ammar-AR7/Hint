@@ -778,23 +778,35 @@ export async function listHistory(): Promise<HistoryItem[]> {
 }
 
 export async function speakText(text: string, lang: 'ar' | 'en'): Promise<boolean> {
-  if (isTauriRuntime()) {
-    try {
-      await invoke('tts_speak', { text, lang });
-      return true;
-    } catch (err) {
-      console.warn('[Hint IPC] tts_speak fallback:', err);
-    }
-  }
+  const clean = text.trim();
+  if (!clean) return false;
+
+  // Prefer WebView2 / Browser native SpeechSynthesis so audio actually plays out of Windows speakers
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(text);
+      const utter = new SpeechSynthesisUtterance(clean);
+      const targetPrefix = lang === 'ar' ? 'ar' : 'en';
       utter.lang = lang === 'ar' ? 'ar-SA' : 'en-US';
+      const voices = window.speechSynthesis.getVoices();
+      const matched =
+        voices.find((v) => v.lang.toLowerCase().startsWith(targetPrefix)) ??
+        voices.find((v) => v.default);
+      if (matched) utter.voice = matched;
+      utter.rate = 0.96;
       window.speechSynthesis.speak(utter);
       return true;
-    } catch {
-      return false;
+    } catch (err) {
+      console.warn('[Hint TTS] Web SpeechSynthesis failed:', err);
+    }
+  }
+
+  if (isTauriRuntime()) {
+    try {
+      await invoke('tts_speak', { text: clean, lang });
+      return true;
+    } catch (err) {
+      console.warn('[Hint IPC] tts_speak failed:', err);
     }
   }
   return false;

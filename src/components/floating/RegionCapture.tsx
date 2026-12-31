@@ -2,7 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { ScanText } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { getTranslations } from '@/core/i18n';
-import { closeFloatingWindow, triggerRegionOcr } from '@/hooks/useHintIpc';
+import { emit } from '@tauri-apps/api/event';
+import { invoke } from '@tauri-apps/api/core';
+import {
+  closeFloatingWindow,
+  isTauriRuntime,
+  triggerRegionOcr,
+} from '@/hooks/useHintIpc';
 
 interface Point {
   x: number;
@@ -52,12 +58,24 @@ export const RegionCapture: React.FC = () => {
     if (!dragging) return;
     setDragging(false);
     if (rect && rect.width > 8 && rect.height > 8) {
-      await triggerRegionOcr({
-        x: Math.round(rect.x),
-        y: Math.round(rect.y),
-        width: Math.round(rect.width),
-        height: Math.round(rect.height),
+      const rx = Math.round(rect.x);
+      const ry = Math.round(rect.y);
+      const rw = Math.round(rect.width);
+      const rh = Math.round(rect.height);
+      const ocrText = await triggerRegionOcr({
+        x: rx,
+        y: ry,
+        width: rw,
+        height: rh,
       });
+      await closeFloatingWindow('region-capture');
+      if (isTauriRuntime()) {
+        await invoke('show_translation_popup', { x: rx, y: ry + rh + 8 });
+        if (ocrText && ocrText.trim()) {
+          await emit('hint://instant-translate-text', { text: ocrText.trim() });
+        }
+      }
+      return;
     }
     await closeFloatingWindow('region-capture');
   };

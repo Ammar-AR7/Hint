@@ -5,8 +5,9 @@ dist-ssr/
 src-tauri/target/
 src-tauri/gen/schemas/
 
-# Offline Language Models & Packages (never commit multi-GB weights)
+# Offline Language Models & Local Runtimes (never commit multi-GB weights)
 /models/
+/runtime/
 *.hintmodel
 *.onnx
 *.gguf

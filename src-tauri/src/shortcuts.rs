@@ -372,6 +372,23 @@ mod win_hotkeys {
         match id {
             ID_INSTANT_TRANSLATE => {
                 window_mgr::show_translation_popup_at_cursor(app, None, None);
+                let app_clone = app.clone();
+                std::thread::spawn(move || {
+                    // Read current clipboard text (or user's copied selection) cleanly without external crates
+                    let out = std::process::Command::new("powershell")
+                        .args(["-NoProfile", "-Command", "Get-Clipboard -Raw"])
+                        .output();
+                    let text = out
+                        .ok()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                        .unwrap_or_default();
+                    if !text.is_empty() {
+                        let _ = app_clone.emit(
+                            "hint://instant-translate-text",
+                            serde_json::json!({ "text": text }),
+                        );
+                    }
+                });
                 let _ = app.emit(
                     "hint://shortcut-triggered",
                     ShortcutActionEvent {

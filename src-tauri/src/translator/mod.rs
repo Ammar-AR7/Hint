@@ -1,3 +1,5 @@
+pub mod llama_engine;
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
@@ -260,16 +262,60 @@ pub fn translate_text(db: &Database, req: &TranslateRequest) -> Result<Translate
     let glossary = db.list_glossary().unwrap_or_default();
     let glossary_applied = apply_glossary(&shielded, &glossary);
 
-    // 5. Respect user's active model tier (no automatic downloads, no fake inference)
+    // 5. Real local inference via llama.cpp Vulkan (GPU + CPU/RAM fallback) for HY-MT1.5-1.8B GGUF
     let tier_used = select_tier(source_type, raw_text.len(), req.tier_override.as_deref());
     let model_installed = tier_used != "none";
+
+    if llama_engine::is_available() {
+        match llama_engine::translate(&glossary_applied, &source_lang, &target_lang) {
+            Ok(raw_translated) => {
+                let final_text = restore_shielded(&raw_translated, &tokens);
+                let _ = db.insert_history(raw_text, &final_text, &source_lang, &target_lang, source_type);
+                let notice = if tier_used != "pro" && tier_used != "none" {
+                    Some(format!(
+                        "تمت الترجمة محلياً باستخدام المحرك الجاهز Pro (HY-MT1.5-1.8B عبر llama.cpp Vulkan)."
+                    ))
+                } else {
+                    None
+                };
+                return Ok(TranslateResponse {
+                    translated_text: final_text,
+                    source_lang,
+                    target_lang,
+                    tier_used: "pro".to_string(),
+                    from_cache: false,
+                    from_dictionary: false,
+                    model_installed: true,
+                    protected_tokens,
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    notice,
+                });
+            }
+            Err(err) => {
+                let restored = restore_shielded(&glossary_applied, &tokens);
+                return Ok(TranslateResponse {
+                    translated_text: restored,
+                    source_lang,
+                    target_lang,
+                    tier_used: "pro".to_string(),
+                    from_cache: false,
+                    from_dictionary: false,
+                    model_installed: true,
+                    protected_tokens,
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    notice: Some(format!("تعذّر تشغيل محرك llama-server المحلي: {err}")),
+                });
+            }
+        }
+    }
+
     let restored = restore_shielded(&glossary_applied, &tokens);
 
     let notice = if !model_installed {
         Some("لا يوجد نموذج لغوي محمّل حالياً. تم تطبيق حماية الأكواد والمعجم الشخصي فقط — يمكنك استيراد حزمة .hintmodel من صفحة إدارة النماذج.".to_string())
     } else {
         Some(format!(
-            "النموذج النشط ({tier_used}) متوفر على القرص، وتم اكتشاف اللغة ({source_lang} → {target_lang})، لكن محرك الاستدلال العصبي (ONNX/GGUF/Bergamot) غير مدمج في هذه النسخة بعد. يعمل الآن القاموس الفوري وذاكرة الترجمة وحماية الأكواد والمعجم الشخصي."
+            "النموذج النشط ({tier_used}) متوفر على القرص، وتم اكتشاف اللغة ({source_lang} → {target_lang})، لكن محرك تشغيل النماذج اللغوية (ONNX/GGUF/Bergamot) غير مدمج في هذه النسخة بعد. يعمل الآن القاموس الفوري وذاكرة الترجمة وحماية الأكواد والمعجم الشخصي."
         ))
     };
 
