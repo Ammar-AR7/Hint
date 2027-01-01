@@ -82,16 +82,19 @@ export interface DictionarySense {
   exampleAr?: string;
 }
 
+export interface DictionaryMatchItem {
+  term: string;
+  arTranslation: string;
+  enDefinition?: string;
+  pos?: string;
+}
+
 export interface DictionaryEntry {
   word: string;
   phonetic?: string;
   inflections?: string[];
   exactSenses: DictionarySense[];
-  partialMatches: Array<{
-    term: string;
-    arTranslation: string;
-    pos?: string;
-  }>;
+  partialMatches: DictionaryMatchItem[];
   collocations: Array<{
     phrase: string;
     arTranslation: string;
@@ -120,11 +123,23 @@ export interface DictionarySearchResponse {
   query: string;
   dictionaryEntry: DictionaryEntry | null;
   acronymEntry: AcronymEntry | null;
+  compoundMatches: DictionaryMatchItem[];
+  partialMatches: DictionaryMatchItem[];
   suggestions: Array<{
     term: string;
     kind: 'word' | 'acronym' | 'phrase';
     previewAr: string;
   }>;
+}
+
+export interface TypingDiagnostics {
+  hookInstalled: boolean;
+  eventsReceived: number;
+  lastKeyMs: number | null;
+  lastProc: string | null;
+  lastPrefix: string;
+  lastSuggestionCount: number;
+  lastRuleMode: string;
 }
 
 export type HistorySource = 'popup' | 'pane' | 'ocr' | 'doc';

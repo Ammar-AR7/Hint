@@ -1,5 +1,5 @@
 use flate2::read::{DeflateDecoder, ZlibDecoder};
-use regex::Regex;
+use regex::bytes::Regex as BytesRegex;
 use std::collections::HashMap;
 use std::io::Read;
 
@@ -14,30 +14,35 @@ pub struct PdfPageText {
 /// strings `(...)`, kerning arrays `[...] TJ`, hex strings `<...>`, UTF-16BE,
 /// and basic `/ToUnicode` CMaps. Falls back honestly to `needs_ocr = true`
 /// when pages contain scanned images without extractable text.
+///
+/// Operates directly on raw byte slices (`&[u8]`) via `regex::bytes::Regex`
+/// with Unicode mode disabled (`-u`) so match offsets always map 1:1 to `bytes`
+/// and binary bytes `>= 0x80` can never cause out-of-bounds panics.
 pub fn extract_pdf_pages(bytes: &[u8]) -> Result<Vec<PdfPageText>, String> {
-    let raw_latin = bytes.iter().map(|&b| b as char).collect::<String>();
-
     // Parse indirect objects: `N G obj ... endobj`
-    let obj_re = Regex::new(r"(?s)(\d+)\s+\d+\s+obj\b(.*?)\bendobj").map_err(|e| e.to_string())?;
+    let obj_re =
+        BytesRegex::new(r"(?s-u)(\d+)\s+\d+\s+obj\b(.*?)\bendobj").map_err(|e| e.to_string())?;
     let mut objects: HashMap<u32, (usize, usize)> = HashMap::new();
     let mut page_order: Vec<u32> = Vec::new();
     let mut stream_obj_ids: Vec<u32> = Vec::new();
 
-    for cap in obj_re.captures_iter(&raw_latin) {
+    for cap in obj_re.captures_iter(bytes) {
         let Some(id_m) = cap.get(1) else { continue };
         let Some(body_m) = cap.get(2) else { continue };
-        let Ok(obj_id) = id_m.as_str().parse::<u32>() else { continue };
+        let Some(obj_id) = parse_ascii_u32(id_m.as_bytes()) else {
+            continue;
+        };
         let start = body_m.start();
         let end = body_m.end();
         objects.insert(obj_id, (start, end));
 
-        let body_str = &raw_latin[start..end];
-        if body_str.contains("/Type /Page") && !body_str.contains("/Type /Pages") {
-            page_order.push(obj_id);
-        } else if body_str.contains("/Type/Page") && !body_str.contains("/Type/Pages") {
+        let body = &bytes[start..end];
+        if (contains_bytes(body, b"/Type /Page") && !contains_bytes(body, b"/Type /Pages"))
+            || (contains_bytes(body, b"/Type/Page") && !contains_bytes(body, b"/Type/Pages"))
+        {
             page_order.push(obj_id);
         }
-        if body_str.contains("stream") && body_str.contains("endstream") {
+        if contains_bytes(body, b"stream") && contains_bytes(body, b"endstream") {
             stream_obj_ids.push(obj_id);
         }
     }
@@ -49,26 +54,27 @@ pub fn extract_pdf_pages(bytes: &[u8]) -> Result<Vec<PdfPageText>, String> {
             let dict_header = header_before_stream(&bytes[s..e]);
             if dict_header.contains("CMap") || dict_header.contains("beginbf") {
                 if let Some(decoded) = extract_and_decode_stream(&bytes[s..e], &dict_header) {
-                    if let Ok(txt) = std::str::from_utf8(&decoded) {
-                        parse_tounicode_cmap(txt, &mut cmap);
-                    }
+                    parse_tounicode_cmap(&decoded, &mut cmap);
                 }
             } else if let Some(decoded) = extract_and_decode_stream(&bytes[s..e], &dict_header) {
-                if decoded.windows(10).any(|w| w == b"beginbfcha" || w == b"beginbfran") {
-                    let txt = String::from_utf8_lossy(&decoded);
-                    parse_tounicode_cmap(&txt, &mut cmap);
+                if decoded
+                    .windows(10)
+                    .any(|w| w == b"beginbfcha" || w == b"beginbfran")
+                {
+                    parse_tounicode_cmap(&decoded, &mut cmap);
                 }
             }
         }
     }
 
-    let ref_re = Regex::new(r"(\d+)\s+\d+\s+R").map_err(|e| e.to_string())?;
+    let ref_re = BytesRegex::new(r"(?-u)(\d+)\s+\d+\s+R").map_err(|e| e.to_string())?;
     let contents_single_re =
-        Regex::new(r"/Contents\s+(\d+)\s+\d+\s+R").map_err(|e| e.to_string())?;
-    let contents_arr_re = Regex::new(r"(?s)/Contents\s*\[(.*?)\]").map_err(|e| e.to_string())?;
+        BytesRegex::new(r"(?-u)/Contents\s+(\d+)\s+\d+\s+R").map_err(|e| e.to_string())?;
+    let contents_arr_re =
+        BytesRegex::new(r"(?s-u)/Contents\s*\[(.*?)\]").map_err(|e| e.to_string())?;
 
     // Try walking /Pages /Kids tree first if available for exact reading order
-    let ordered_pages = resolve_page_tree_order(&raw_latin, &objects, &ref_re)
+    let ordered_pages = resolve_page_tree_order(bytes, &objects, &ref_re)
         .filter(|v| !v.is_empty())
         .unwrap_or(page_order);
 
@@ -78,16 +84,16 @@ pub fn extract_pdf_pages(bytes: &[u8]) -> Result<Vec<PdfPageText>, String> {
             let Some(&(s, e)) = objects.get(page_id) else {
                 continue;
             };
-            let page_body = &raw_latin[s..e];
+            let page_body = &bytes[s..e];
             let mut content_ids = Vec::new();
             if let Some(cap) = contents_arr_re.captures(page_body) {
                 for rcap in ref_re.captures_iter(&cap[1]) {
-                    if let Ok(cid) = rcap[1].parse::<u32>() {
+                    if let Some(cid) = parse_ascii_u32(&rcap[1]) {
                         content_ids.push(cid);
                     }
                 }
             } else if let Some(cap) = contents_single_re.captures(page_body) {
-                if let Ok(cid) = cap[1].parse::<u32>() {
+                if let Some(cid) = parse_ascii_u32(&cap[1]) {
                     content_ids.push(cid);
                 }
             }
@@ -158,14 +164,22 @@ pub fn extract_pdf_pages(bytes: &[u8]) -> Result<Vec<PdfPageText>, String> {
     Ok(pages)
 }
 
+fn parse_ascii_u32(bytes: &[u8]) -> Option<u32> {
+    std::str::from_utf8(bytes).ok()?.parse::<u32>().ok()
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    find_subslice(haystack, needle).is_some()
+}
+
 fn resolve_page_tree_order(
-    raw_latin: &str,
+    bytes: &[u8],
     objects: &HashMap<u32, (usize, usize)>,
-    ref_re: &Regex,
+    ref_re: &BytesRegex,
 ) -> Option<Vec<u32>> {
-    let root_re = Regex::new(r"/Pages\s+(\d+)\s+\d+\s+R").ok()?;
-    let root_id: u32 = root_re.captures(raw_latin)?.get(1)?.as_str().parse().ok()?;
-    let kids_re = Regex::new(r"(?s)/Kids\s*\[(.*?)\]").ok()?;
+    let root_re = BytesRegex::new(r"(?-u)/Pages\s+(\d+)\s+\d+\s+R").ok()?;
+    let root_id: u32 = parse_ascii_u32(root_re.captures(bytes)?.get(1)?.as_bytes())?;
+    let kids_re = BytesRegex::new(r"(?s-u)/Kids\s*\[(.*?)\]").ok()?;
 
     let mut out = Vec::new();
     let mut visited = std::collections::HashSet::new();
@@ -178,11 +192,11 @@ fn resolve_page_tree_order(
         let Some(&(s, e)) = objects.get(&node_id) else {
             continue;
         };
-        let body = &raw_latin[s..e];
+        let body = &bytes[s..e];
         if let Some(cap) = kids_re.captures(body) {
             let mut kids = Vec::new();
             for rcap in ref_re.captures_iter(&cap[1]) {
-                if let Ok(kid_id) = rcap[1].parse::<u32>() {
+                if let Some(kid_id) = parse_ascii_u32(&rcap[1]) {
                     kids.push(kid_id);
                 }
             }
@@ -190,7 +204,7 @@ fn resolve_page_tree_order(
             for kid in kids.into_iter().rev() {
                 stack.push(kid);
             }
-        } else if body.contains("/Type /Page") || body.contains("/Type/Page") {
+        } else if contains_bytes(body, b"/Type /Page") || contains_bytes(body, b"/Type/Page") {
             out.push(node_id);
         }
     }
@@ -239,34 +253,49 @@ fn extract_and_decode_stream(obj_slice: &[u8], dict_header: &str) -> Option<Vec<
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-fn parse_tounicode_cmap(cmap_text: &str, map: &mut HashMap<u16, String>) {
-    let bfchar_re = Regex::new(r"(?s)beginbfchar(.*?)endbfchar").ok();
-    let pair_re = Regex::new(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>").ok();
+fn parse_tounicode_cmap(cmap_bytes: &[u8], map: &mut HashMap<u16, String>) {
+    let bfchar_re = BytesRegex::new(r"(?s-u)beginbfchar(.*?)endbfchar").ok();
+    let pair_re = BytesRegex::new(r"(?-u)<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>").ok();
     if let (Some(sec_re), Some(p_re)) = (bfchar_re, pair_re) {
-        for sec in sec_re.captures_iter(cmap_text) {
+        for sec in sec_re.captures_iter(cmap_bytes) {
             for p in p_re.captures_iter(&sec[1]) {
-                if let Ok(code) = u16::from_str_radix(&p[1], 16) {
-                    let target = decode_utf16be_hex(&p[2]);
-                    if !target.is_empty() {
-                        map.entry(code).or_insert(target);
+                if let Some(code_str) = std::str::from_utf8(&p[1]).ok() {
+                    if let Ok(code) = u16::from_str_radix(code_str, 16) {
+                        if let Some(dst_str) = std::str::from_utf8(&p[2]).ok() {
+                            let target = decode_utf16be_hex(dst_str);
+                            if !target.is_empty() {
+                                map.entry(code).or_insert(target);
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    let bfrange_re = Regex::new(r"(?s)beginbfrange(.*?)endbfrange").ok();
-    let range_re = Regex::new(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>").ok();
+    let bfrange_re = BytesRegex::new(r"(?s-u)beginbfrange(.*?)endbfrange").ok();
+    let range_re =
+        BytesRegex::new(r"(?-u)<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>").ok();
     if let (Some(sec_re), Some(r_re)) = (bfrange_re, range_re) {
-        for sec in sec_re.captures_iter(cmap_text) {
+        for sec in sec_re.captures_iter(cmap_bytes) {
             for r in r_re.captures_iter(&sec[1]) {
+                let (Some(s1), Some(s2), Some(s3)) = (
+                    std::str::from_utf8(&r[1]).ok(),
+                    std::str::from_utf8(&r[2]).ok(),
+                    std::str::from_utf8(&r[3]).ok(),
+                ) else {
+                    continue;
+                };
                 if let (Ok(start), Ok(end), Ok(dst)) = (
-                    u16::from_str_radix(&r[1], 16),
-                    u16::from_str_radix(&r[2], 16),
-                    u32::from_str_radix(&r[3], 16),
+                    u16::from_str_radix(s1, 16),
+                    u16::from_str_radix(s2, 16),
+                    u32::from_str_radix(s3, 16),
                 ) {
                     if end >= start && (end - start) < 1024 {
                         for offset in 0..=(end - start) {
@@ -640,4 +669,115 @@ fn clean_extracted_text(raw: &str) -> String {
         }
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::ZlibEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    fn zlib_compress(input: &[u8]) -> Vec<u8> {
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
+        enc.write_all(input).expect("zlib write");
+        enc.finish().expect("zlib finish")
+    }
+
+    #[test]
+    fn extracts_flatedecode_pdf_with_binary_bytes_ge_0x80_without_panic() {
+        let content = b"BT /F1 12 Tf 72 720 Td (Hello Binary PDF World!) Tj ET";
+        let compressed = zlib_compress(content);
+        assert!(
+            compressed.iter().any(|&b| b >= 0x80),
+            "expected FlateDecode payload to contain bytes >= 0x80"
+        );
+
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\xFF\xFE\x80\x90\n");
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+        pdf.extend_from_slice(
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n",
+        );
+        // Include an extra image-like stream packed with high bytes before real content
+        pdf.extend_from_slice(
+            b"5 0 obj\n<< /Subtype /Image /Length 8 >>\nstream\n\x80\x81\xFE\xFF\xC3\xA9\x90\xB5\nendstream\nendobj\n",
+        );
+        let hdr = format!(
+            "4 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
+            compressed.len()
+        );
+        pdf.extend_from_slice(hdr.as_bytes());
+        pdf.extend_from_slice(&compressed);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
+
+        let pages = extract_pdf_pages(&pdf).expect("extract_pdf_pages should succeed");
+        assert_eq!(pages.len(), 1);
+        assert!(!pages[0].needs_ocr, "page should not require OCR");
+        assert!(
+            pages[0].text.contains("Hello Binary PDF World!"),
+            "unexpected extracted text: {:?}",
+            pages[0].text
+        );
+    }
+
+    #[test]
+    fn extracts_tounicode_arabic_hex_with_high_bytes() {
+        let cmap = b"/CIDInit /ProcSet findresource begin\n\
+            1 beginbfchar\n\
+            <0001> <0645>\n\
+            <0002> <0631>\n\
+            <0003> <062D>\n\
+            <0004> <0628>\n\
+            <0005> <0627>\n\
+            endbfchar\n";
+        let cmap_z = zlib_compress(cmap);
+        // Use 3 repetitions to ensure >= 12 alphanumeric chars so needs_ocr is false
+        let content_z = zlib_compress(
+            b"BT /F1 12 Tf <00010002000300040005> Tj 20 0 Td <00010002000300040005> Tj 20 0 Td <00010002000300040005> Tj ET",
+        );
+
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.7\n%\xFF\xFE\xFD\xFC\x80\x81\x82\n");
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+        pdf.extend_from_slice(
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents [4 0 R] >>\nendobj\n",
+        );
+        pdf.extend_from_slice(
+            format!(
+                "5 0 obj\n<< /Type /CMap /Filter /FlateDecode /Length {} >>\nstream\n",
+                cmap_z.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&cmap_z);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+        pdf.extend_from_slice(
+            format!(
+                "4 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
+                content_z.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&content_z);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
+
+        let pages = extract_pdf_pages(&pdf).expect("extract_pdf_pages should succeed");
+        assert_eq!(pages.len(), 1);
+        assert!(
+            pages[0].text.contains("مرحبا"),
+            "expected Arabic text, got: {:?}",
+            pages[0].text
+        );
+    }
+
+    #[test]
+    fn handles_malformed_high_byte_input_without_panic() {
+        let garbage = vec![0xFFu8; 2048];
+        let pages = extract_pdf_pages(&garbage).expect("must not fail or panic");
+        assert_eq!(pages.len(), 1);
+        assert!(pages[0].needs_ocr);
+    }
 }

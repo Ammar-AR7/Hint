@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   BookMarked,
+  Compass,
   Keyboard,
   Palette,
   Plus,
@@ -13,6 +15,8 @@ import { Badge, Button, Card, EmptyState, Input, Switch, cn } from '@/shared/ui'
 import { useAppStore } from '@/store/useAppStore';
 import { getTranslations } from '@/core/i18n';
 import {
+  getTypingDiagnostics,
+  isTauriRuntime,
   listKeybindings,
   saveKeybinding,
   saveKeybindingDetailed,
@@ -26,6 +30,7 @@ import type {
   CodeAwareMode,
   EnglishFontFamily,
   ShortcutAction,
+  TypingDiagnostics,
 } from '@/types';
 
 type SettingsTab = 'general' | 'shortcuts' | 'typing' | 'glossary';
@@ -89,6 +94,7 @@ export const SettingsView: React.FC = () => {
   const t = getTranslations(language);
   const [tab, setTab] = useState<SettingsTab>('general');
   const [capturingAction, setCapturingAction] = useState<ShortcutAction | null>(null);
+  const [diagnostics, setDiagnostics] = useState<TypingDiagnostics | null>(null);
 
   useEffect(() => {
     listKeybindings().then((bindings) => {
@@ -97,6 +103,21 @@ export const SettingsView: React.FC = () => {
       }
     });
   }, [setKeybindings]);
+
+  useEffect(() => {
+    if (tab !== 'typing') return;
+    let cancelled = false;
+    const poll = async () => {
+      const res = await getTypingDiagnostics();
+      if (!cancelled) setDiagnostics(res);
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [tab]);
 
   // Glossary form state
   const [term, setTerm] = useState('');
@@ -473,6 +494,23 @@ export const SettingsView: React.FC = () => {
                 className="w-full"
               />
             </div>
+
+            <div className="border-t border-[var(--border-subtle)] pt-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold">{t.settings.general.replayTour}</h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  {t.settings.general.replayTourDesc}
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => window.dispatchEvent(new CustomEvent('hint://start-tour'))}
+              >
+                <Compass className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                {t.settings.general.replayTour}
+              </Button>
+            </div>
           </Card>
         </div>
       )}
@@ -622,6 +660,86 @@ export const SettingsView: React.FC = () => {
                 ))}
               </div>
             </div>
+          </Card>
+
+          {/* Live Typing Hook Diagnostics Card */}
+          <Card className="p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Activity className="w-4 h-4 text-[var(--brand-primary)]" />
+                <div>
+                  <h3 className="text-sm font-bold">{t.settings.typing.diagnosticsTitle}</h3>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    {t.settings.typing.diagnosticsDesc}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] text-[var(--text-muted)]">
+                  {t.settings.typing.diagnosticsLive}
+                </span>
+                {diagnostics ? (
+                  <Badge variant={diagnostics.hookInstalled ? 'success' : 'warning'}>
+                    {diagnostics.hookInstalled
+                      ? t.settings.typing.hookActive
+                      : t.settings.typing.hookInactive}
+                  </Badge>
+                ) : (
+                  <Badge variant="neutral">
+                    {isTauriRuntime() ? t.settings.typing.hookInactive : '—'}
+                  </Badge>
+                )}
+              </div>
+            </div>
+
+            {diagnostics ? (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <div className="p-2.5 rounded-xl border border-[var(--border-subtle)] bg-slate-500/5">
+                  <p className="text-[10px] text-[var(--text-muted)]">
+                    {t.settings.typing.keysCaptured}
+                  </p>
+                  <p className="text-sm font-extrabold tabular-nums mt-0.5">
+                    {diagnostics.eventsReceived}
+                  </p>
+                </div>
+                <div className="p-2.5 rounded-xl border border-[var(--border-subtle)] bg-slate-500/5">
+                  <p className="text-[10px] text-[var(--text-muted)]">
+                    {t.settings.typing.lastApp}
+                  </p>
+                  <p dir="ltr" className="text-xs font-mono font-bold truncate mt-1">
+                    {diagnostics.lastProc || '—'}
+                  </p>
+                </div>
+                <div className="p-2.5 rounded-xl border border-[var(--border-subtle)] bg-slate-500/5">
+                  <p className="text-[10px] text-[var(--text-muted)]">
+                    {t.settings.typing.lastPrefix}
+                  </p>
+                  <p dir="auto" className="text-xs font-bold truncate mt-1">
+                    {diagnostics.lastPrefix || '—'}
+                  </p>
+                </div>
+                <div className="p-2.5 rounded-xl border border-[var(--border-subtle)] bg-slate-500/5">
+                  <p className="text-[10px] text-[var(--text-muted)]">
+                    {t.settings.typing.lastRule}
+                  </p>
+                  <p dir="ltr" className="text-xs font-mono font-bold truncate mt-1">
+                    {diagnostics.lastRuleMode || '—'}
+                  </p>
+                </div>
+                <div className="p-2.5 rounded-xl border border-[var(--border-subtle)] bg-slate-500/5">
+                  <p className="text-[10px] text-[var(--text-muted)]">
+                    {t.settings.typing.lastSuggestions}
+                  </p>
+                  <p className="text-sm font-extrabold tabular-nums mt-0.5">
+                    {diagnostics.lastSuggestionCount}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-[var(--text-muted)] py-1">
+                {t.settings.typing.diagnosticsUnavailable}
+              </p>
+            )}
           </Card>
 
           <Card className="p-5 space-y-3">

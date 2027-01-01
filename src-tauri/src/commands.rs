@@ -10,7 +10,7 @@ use crate::ocr::{self, OcrResult};
 use crate::shortcuts::{self, GlobalShortcutsConfig, GlobalShortcutsStatus};
 use crate::translator::{self, TranslateRequest, TranslateResponse};
 use crate::tts::{self, TtsSpeakResult, TtsVoiceInfo};
-use crate::typing::{self, SuggestionResult};
+use crate::typing::{self, hook::TypingDiagnostics, SuggestionResult};
 use crate::window_mgr;
 use crate::AppState;
 
@@ -283,8 +283,15 @@ pub fn read_document_bytes(path: String) -> Result<Vec<u8>, String> {
 }
 
 #[tauri::command]
-pub fn extract_document(path: String) -> Result<DocumentPreview, String> {
-    documents::extract_document_segments(&path)
+pub async fn extract_document(path: String) -> Result<DocumentPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            documents::extract_document_segments(&path)
+        }))
+        .unwrap_or_else(|_| Err("Unexpected panic while extracting document".into()))
+    })
+    .await
+    .map_err(|e| format!("Document extraction task failed: {e}"))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -342,6 +349,11 @@ pub fn suggest_typing(
     app_name: Option<String>,
 ) -> SuggestionResult {
     typing::suggest_completions(&state.db, &input, app_name.as_deref())
+}
+
+#[tauri::command]
+pub fn get_typing_diagnostics() -> TypingDiagnostics {
+    typing::hook::diagnostics()
 }
 
 #[tauri::command]

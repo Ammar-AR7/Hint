@@ -9,9 +9,10 @@ import { SettingsView } from '@/components/settings/SettingsView';
 import { TranslationPopup } from '@/components/floating/TranslationPopup';
 import { SuggestionBar } from '@/components/floating/SuggestionBar';
 import { RegionCapture } from '@/components/floating/RegionCapture';
+import { OnboardingTour } from '@/components/tour/OnboardingTour';
 import { initDomPreferences, useAppStore } from '@/store/useAppStore';
 import { isTauriRuntime, listHistory, listKeybindings } from '@/hooks/useHintIpc';
-import type { FloatingView, ShortcutAction } from '@/types';
+import type { FloatingView } from '@/types';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -75,57 +76,12 @@ function resolveView(): FloatingView {
   return 'main';
 }
 
-function matchesMouseShortcut(spec: string, e: MouseEvent): boolean {
-  const tokens = spec
-    .split('+')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
-  if (tokens.length < 2) return false;
-
-  const expectedBtn = tokens.find((t) =>
-    [
-      'click',
-      'leftclick',
-      'lclick',
-      'mouse1',
-      'rightclick',
-      'rclick',
-      'mouse2',
-      'middleclick',
-      'mclick',
-      'mouse3',
-    ].includes(t)
-  );
-  if (!expectedBtn) return false;
-
-  const btnMatch =
-    (e.button === 0 && ['click', 'leftclick', 'lclick', 'mouse1'].includes(expectedBtn)) ||
-    (e.button === 2 && ['rightclick', 'rclick', 'mouse2'].includes(expectedBtn)) ||
-    (e.button === 1 && ['middleclick', 'mclick', 'mouse3'].includes(expectedBtn));
-  if (!btnMatch) return false;
-
-  const needCtrl = tokens.includes('ctrl') || tokens.includes('control');
-  const needAlt = tokens.includes('alt');
-  const needShift = tokens.includes('shift');
-  const needMeta = tokens.includes('win') || tokens.includes('super') || tokens.includes('meta');
-
-  return (
-    e.ctrlKey === needCtrl &&
-    e.altKey === needAlt &&
-    e.shiftKey === needShift &&
-    e.metaKey === needMeta &&
-    (needCtrl || needAlt || needShift || needMeta)
-  );
-}
-
 export const App: React.FC = () => {
   const {
     activeTab,
     setActiveTab,
     setPendingTranslatorText,
     updateTyping,
-    typing,
-    keybindings,
     setKeybindings,
     pushToast,
     setHistory,
@@ -146,54 +102,26 @@ export const App: React.FC = () => {
   }, [view, setKeybindings]);
 
   useEffect(() => {
-    if (view !== 'main') return;
-    let suppressNextContextMenu = false;
-
-    const triggerAction = (action: ShortcutAction) => {
-      if (action === 'instant_translate') {
-        const selected = window.getSelection()?.toString().trim() ?? '';
-        if (selected) {
-          setPendingTranslatorText(selected);
-        }
-        setActiveTab('translator');
-        pushToast(selected ? `↗ ${selected.slice(0, 40)}` : 'Translator', 'info');
-      } else if (action === 'toggle_typing') {
-        updateTyping({ enabled: !typing.enabled });
-      } else if (action === 'toggle_window') {
-        setActiveTab('translator');
-      } else if (action === 'ocr_capture') {
-        pushToast('OCR Capture', 'info');
+    if (view !== 'main' || !isTauriRuntime()) return;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        unlisten = await listen<{ text?: string }>('hint://open-in-translator', (ev) => {
+          const text = ev.payload?.text?.trim() ?? '';
+          if (text) {
+            setPendingTranslatorText(text);
+          }
+          setActiveTab('translator');
+        });
+      } catch {
+        // ignore
       }
-    };
-
-    const handleMouseDown = (e: MouseEvent) => {
-      if (!e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) return;
-      if ((e.target as HTMLElement | null)?.closest?.('[data-shortcut-capturing="true"]')) return;
-      const hit = keybindings.find((kb) => kb.enabled && matchesMouseShortcut(kb.shortcut, e));
-      if (!hit) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.button === 2) {
-        suppressNextContextMenu = true;
-      }
-      triggerAction(hit.action);
-    };
-
-    const handleContextMenu = (e: MouseEvent) => {
-      if (suppressNextContextMenu) {
-        suppressNextContextMenu = false;
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    };
-
-    window.addEventListener('mousedown', handleMouseDown, true);
-    window.addEventListener('contextmenu', handleContextMenu, true);
+    })();
     return () => {
-      window.removeEventListener('mousedown', handleMouseDown, true);
-      window.removeEventListener('contextmenu', handleContextMenu, true);
+      if (unlisten) unlisten();
     };
-  }, [view, keybindings, typing.enabled, setActiveTab, setPendingTranslatorText, updateTyping, pushToast]);
+  }, [view, setActiveTab, setPendingTranslatorText]);
 
   useEffect(() => {
     if (view === 'main' && history.length === 0) {
@@ -263,28 +191,31 @@ export const App: React.FC = () => {
   }
 
   return (
-    <AppShell>
-      <ViewErrorBoundary resetKey={activeTab}>
-        <div className={activeTab === 'translator' ? 'block' : 'hidden'}>
-          <TranslatorPane />
-        </div>
-        <div className={activeTab === 'dictionary' ? 'block' : 'hidden'}>
-          <DictionaryView />
-        </div>
-        <div className={activeTab === 'pdf' ? 'block' : 'hidden'}>
-          <PdfSideBySide />
-        </div>
-        <div className={activeTab === 'history' ? 'block' : 'hidden'}>
-          <HistoryView />
-        </div>
-        <div className={activeTab === 'models' ? 'block' : 'hidden'}>
-          <ModelManager />
-        </div>
-        <div className={activeTab === 'settings' ? 'block' : 'hidden'}>
-          <SettingsView />
-        </div>
-      </ViewErrorBoundary>
-    </AppShell>
+    <>
+      <AppShell>
+        <ViewErrorBoundary resetKey={activeTab}>
+          <div className={activeTab === 'translator' ? 'block' : 'hidden'}>
+            <TranslatorPane />
+          </div>
+          <div className={activeTab === 'dictionary' ? 'block' : 'hidden'}>
+            <DictionaryView />
+          </div>
+          <div className={activeTab === 'pdf' ? 'block' : 'hidden'}>
+            <PdfSideBySide />
+          </div>
+          <div className={activeTab === 'history' ? 'block' : 'hidden'}>
+            <HistoryView />
+          </div>
+          <div className={activeTab === 'models' ? 'block' : 'hidden'}>
+            <ModelManager />
+          </div>
+          <div className={activeTab === 'settings' ? 'block' : 'hidden'}>
+            <SettingsView />
+          </div>
+        </ViewErrorBoundary>
+      </AppShell>
+      <OnboardingTour />
+    </>
   );
 };
 

@@ -37,6 +37,25 @@ export const SuggestionBar: React.FC = () => {
   };
 
   useEffect(() => {
+    const html = document.documentElement;
+    const body = document.body;
+    const root = document.getElementById('root');
+    html.setAttribute('data-transparent-window', 'true');
+    html.classList.add('hint-overlay');
+    html.style.background = 'transparent';
+    html.style.overflow = 'hidden';
+    body.style.background = 'transparent';
+    body.style.overflow = 'hidden';
+    if (root) {
+      root.style.background = 'transparent';
+      root.style.overflow = 'hidden';
+    }
+    return () => {
+      html.removeAttribute('data-transparent-window');
+    };
+  }, []);
+
+  useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const prefix = params.get('q') ?? '';
     if (prefix) {
@@ -64,6 +83,8 @@ export const SuggestionBar: React.FC = () => {
   }, []);
 
   const handleSelect = async (text: string) => {
+    setItems([]);
+    setActiveIndex(0);
     if (isTauriRuntime()) {
       try {
         await invoke('accept_typing_suggestion', { text });
@@ -81,9 +102,10 @@ export const SuggestionBar: React.FC = () => {
   return (
     <div
       dir={language === 'ar' ? 'rtl' : 'ltr'}
-      className="w-screen h-screen flex items-center justify-center px-2 bg-transparent"
+      style={{ background: 'transparent' }}
+      className="w-screen h-screen flex items-center justify-center p-1.5 bg-transparent overflow-hidden"
     >
-      <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl text-[var(--text-primary)] max-w-full overflow-x-auto">
+      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-md text-[var(--text-primary)] max-w-full overflow-hidden">
         {hasCode && (
           <span
             title={t.floating.codeAwareBadge}
@@ -103,7 +125,9 @@ export const SuggestionBar: React.FC = () => {
           </span>
         )}
 
-        <div className="h-4 w-px bg-[var(--border-subtle)] shrink-0" />
+        {(hasCode || hasSegmentation) && (
+          <div className="h-4 w-px bg-[var(--border-subtle)] shrink-0" />
+        )}
 
         {items.map((item, idx) => (
           <button
@@ -111,6 +135,7 @@ export const SuggestionBar: React.FC = () => {
             type="button"
             onMouseDown={(e) => {
               e.preventDefault();
+              e.stopPropagation();
               setActiveIndex(idx);
               void handleSelect(item.text);
             }}

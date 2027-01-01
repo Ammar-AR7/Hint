@@ -1,6 +1,6 @@
 [package]
 name = "hint"
-version = "0.2.0"
+version = "1.0.0"
 description = "Hint - Offline-First Smart Translation, Dictionary & Typing Assistant"
 authors = ["Hint Contributors"]
 edition = "2021"

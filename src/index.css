@@ -85,8 +85,14 @@
 
 html.hint-overlay,
 html.hint-overlay body,
-html.hint-overlay #root {
+html.hint-overlay #root,
+html[data-transparent-window='true'],
+html[data-transparent-window='true'] body,
+html[data-transparent-window='true'] #root {
   background: transparent !important;
+  background-color: transparent !important;
+  overflow: hidden !important;
+  box-shadow: none !important;
   --bg-canvas: transparent;
   --background: transparent;
 }

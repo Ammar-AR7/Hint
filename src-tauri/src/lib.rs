@@ -111,6 +111,7 @@ pub fn run() {
             commands::tts_list_voices,
             commands::tts_speak,
             commands::suggest_typing,
+            commands::get_typing_diagnostics,
             commands::accept_typing_suggestion,
             commands::show_main_window,
             commands::show_translation_popup,

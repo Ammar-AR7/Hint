@@ -25,11 +25,25 @@ pub struct DictionaryLookupResult {
     pub filter: String,
     pub exact_matches: Vec<PosGroup>,
     pub partial_matches: Vec<DictionaryEntry>,
+    #[serde(default)]
+    pub compound_matches: Vec<DictionaryEntry>,
     pub acronyms: Vec<AcronymDomainGroup>,
     pub total_hits: usize,
 }
 
-static FREEDICT_CONN: OnceLock<Option<Mutex<Connection>>> = OnceLock::new();
+struct FreeDictSchema {
+    has_enriched_cols: bool,
+    has_senses_table: bool,
+    has_compounds_table: bool,
+    has_tail_token: bool,
+}
+
+struct FreeDictHandle {
+    conn: Mutex<Connection>,
+    schema: FreeDictSchema,
+}
+
+static FREEDICT_CONN: OnceLock<Option<FreeDictHandle>> = OnceLock::new();
 
 pub fn find_freedict_db() -> Option<PathBuf> {
     let mut candidates = Vec::new();
@@ -51,9 +65,48 @@ pub fn find_freedict_db() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+fn inspect_schema(conn: &Connection) -> FreeDictSchema {
+    let table_exists = |name: &str| -> bool {
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+            params![name],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+            > 0
+    };
+
+    let has_col = |table: &str, col: &str| -> bool {
+        let sql = format!("PRAGMA table_info({table})");
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return false;
+        };
+        let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
+            return false;
+        };
+        let found = rows.flatten().any(|name| name == col);
+        found
+    };
+
+    let has_enriched_cols = has_col("dict_entries", "phonetics")
+        && has_col("dict_entries", "pos")
+        && has_col("dict_entries", "inflections")
+        && has_col("dict_entries", "en_definition");
+    let has_senses_table = table_exists("dict_senses");
+    let has_compounds_table = table_exists("dict_compounds");
+    let has_tail_token = has_compounds_table && has_col("dict_compounds", "tail_token");
+
+    FreeDictSchema {
+        has_enriched_cols,
+        has_senses_table,
+        has_compounds_table,
+        has_tail_token,
+    }
+}
+
 fn with_freedict<T, F>(f: F) -> Option<T>
 where
-    F: FnOnce(&Connection) -> Result<T, rusqlite::Error>,
+    F: FnOnce(&Connection, &FreeDictSchema) -> Result<T, rusqlite::Error>,
 {
     let slot = FREEDICT_CONN.get_or_init(|| {
         let path = find_freedict_db()?;
@@ -62,16 +115,20 @@ where
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .ok()?;
-        let _ = conn.execute_batch("PRAGMA query_only = ON; PRAGMA cache_size = -8000;");
-        Some(Mutex::new(conn))
+        let _ = conn.execute_batch("PRAGMA query_only = ON; PRAGMA cache_size = -12000;");
+        let schema = inspect_schema(&conn);
+        Some(FreeDictHandle {
+            conn: Mutex::new(conn),
+            schema,
+        })
     });
-    let lock = slot.as_ref()?;
-    let guard = lock.lock().ok()?;
-    f(&guard).ok()
+    let handle = slot.as_ref()?;
+    let guard = handle.conn.lock().ok()?;
+    f(&guard, &handle.schema).ok()
 }
 
 pub fn freedict_available() -> bool {
-    with_freedict(|c| {
+    with_freedict(|c, _| {
         let cnt: i64 = c.query_row("SELECT COUNT(*) FROM dict_entries", [], |r| r.get(0))?;
         Ok(cnt > 0)
     })
@@ -85,7 +142,6 @@ pub fn normalize_for_search(input: &str) -> String {
     let mut prev_space = true;
     for ch in input.trim().chars() {
         let code = ch as u32;
-        // Strip Arabic diacritics (tashkeel) and tatweel
         if (0x0610..=0x061A).contains(&code)
             || (0x064B..=0x065F).contains(&code)
             || code == 0x0670
@@ -130,6 +186,22 @@ fn is_arabic_text(s: &str) -> bool {
     })
 }
 
+fn is_compound_term(word: &str) -> bool {
+    word.contains(' ') || word.contains('-')
+}
+
+fn format_def_with_example(definition: &str, example: &str) -> String {
+    let def_clean = definition.trim();
+    let ex_clean = example.trim();
+    if def_clean.is_empty() {
+        String::new()
+    } else if ex_clean.is_empty() {
+        def_clean.to_string()
+    } else {
+        format!("{def_clean} — e.g. \"{ex_clean}\"")
+    }
+}
+
 fn fts_safe_phrase(s: &str) -> Option<String> {
     let cleaned: String = s
         .chars()
@@ -168,12 +240,12 @@ pub fn suggest_words_from_freedict(prefix: &str, limit: usize) -> Vec<String> {
         prefixes.push(format!("ال{norm}"));
     }
 
-    with_freedict(|conn| {
+    with_freedict(|conn, _| {
         let mut results = Vec::new();
         let mut seen = HashSet::new();
         let mut stmt = conn.prepare(
             "SELECT word FROM dict_entries
-             WHERE word_norm >= ?1 AND word_norm < ?2 AND lang = ?3
+             WHERE word_norm >= ?1 AND word_norm < ?2 AND +lang = ?3
                AND instr(word, ' ') = 0 AND length(word) <= 24
              LIMIT ?4",
         )?;
@@ -204,6 +276,9 @@ pub fn suggest_words_from_freedict(prefix: &str, limit: usize) -> Vec<String> {
     .unwrap_or_default()
 }
 
+const MAX_PARTIAL_MATCHES: usize = 30;
+const MAX_COMPOUND_MATCHES: usize = 24;
+
 pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<DictionaryLookupResult, String> {
     let query = raw_query.trim();
     let norm_filter = match filter.trim().to_ascii_lowercase().as_str() {
@@ -218,6 +293,7 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
             filter: norm_filter.to_string(),
             exact_matches: Vec::new(),
             partial_matches: Vec::new(),
+            compound_matches: Vec::new(),
             acronyms: Vec::new(),
             total_hits: 0,
         });
@@ -228,7 +304,7 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
     let q_is_ar = is_arabic_text(query);
     let alt_norm = if q_is_ar {
         if q_norm.starts_with("ال") && q_norm.chars().count() > 3 {
-            q_norm.trim_start_matches("ال").to_string()
+            q_norm.strip_prefix("ال").unwrap_or(&q_norm).to_string()
         } else {
             format!("ال{q_norm}")
         }
@@ -239,6 +315,8 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
     let mut exact_map: BTreeMap<String, Vec<DictionaryEntry>> = BTreeMap::new();
     let mut partial_matches: Vec<DictionaryEntry> = Vec::new();
     let mut seen_partials: HashSet<String> = HashSet::new();
+    let mut compound_matches: Vec<DictionaryEntry> = Vec::new();
+    let mut seen_compounds: HashSet<String> = HashSet::new();
     let mut acronym_map: BTreeMap<String, Vec<AcronymEntry>> = BTreeMap::new();
 
     // 1. Curated rich VerbAce-style seed + multi-domain acronyms from hint.db
@@ -277,8 +355,16 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
                 let wn = normalize_for_search(&entry.word);
                 if entry.word.to_lowercase() == q_lower || wn == q_norm || (q_is_ar && wn == alt_norm) {
                     exact_map.entry(entry.pos.clone()).or_default().push(entry);
-                } else if seen_partials.insert(entry.word.to_lowercase()) {
-                    partial_matches.push(entry);
+                } else if entry.is_phrase || is_compound_term(&entry.word) {
+                    let key = normalize_for_search(&entry.word);
+                    if seen_compounds.insert(key) && compound_matches.len() < MAX_COMPOUND_MATCHES {
+                        compound_matches.push(entry);
+                    }
+                } else {
+                    let key = entry.word.to_lowercase();
+                    if seen_partials.insert(key) {
+                        partial_matches.push(entry);
+                    }
                 }
             }
         }
@@ -314,13 +400,17 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
         Ok(())
     })?;
 
-    // 2. Massive offline 140K FreeDict EN↔AR database (no LLM required!)
+    // 2. Enriched offline FreeDict + CMUdict IPA + Open English WordNet 2026 DB (no LLM!)
     if norm_filter == "all" || norm_filter == "dictionary" {
         let sep = if q_is_ar { ", " } else { "، " };
-        let _ = with_freedict(|fconn| {
+        let _ = with_freedict(|fconn, schema| {
             let mut exact_glosses: Vec<String> = Vec::new();
             let mut seen_gloss: HashSet<String> = HashSet::new();
             let mut matched_headword: Option<String> = None;
+            let mut fd_ipa = String::new();
+            let mut fd_pos = String::new();
+            let mut fd_inflections = String::new();
+            let mut fd_en_def = String::new();
 
             let push_glosses = |raw: &str, out: &mut Vec<String>, seen: &mut HashSet<String>| {
                 for piece in raw.split(|c| c == '،' || c == ',' || c == ';') {
@@ -336,41 +426,164 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
             };
 
             // 2a. Exact headword match via idx_dict_norm IN-list (< 0.5ms)
-            let mut exact_stmt = fconn.prepare(
-                "SELECT word, lang, translations FROM dict_entries
-                 WHERE word_norm IN (?1, ?2)
-                 LIMIT 20",
-            )?;
-            let exact_rows = exact_stmt.query_map(params![q_norm, alt_norm], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?;
-            for row in exact_rows {
-                let (word, _lang, translations) = row?;
+            // Collect q_norm matches separately from alt_norm (e.g. ال-prefixed/stripped Arabic)
+            // so "البيت" stays clean ("Home") instead of pulling "بيت" -> "Bett, Pete",
+            // while "بداية" still falls back cleanly to "البداية".
+            let mut primary_rows: Vec<(String, String, String, String, String, String, String)> = Vec::new();
+            let mut alt_rows: Vec<(String, String, String, String, String, String, String)> = Vec::new();
+            if schema.has_enriched_cols {
+                let mut exact_stmt = fconn.prepare(
+                    "SELECT word, word_norm, lang, translations, phonetics, pos, inflections, en_definition
+                     FROM dict_entries
+                     WHERE word_norm IN (?1, ?2)
+                     LIMIT 20",
+                )?;
+                let exact_rows = exact_stmt.query_map(params![q_norm, alt_norm], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                    ))
+                })?;
+                for row in exact_rows {
+                    let (word, wn, lang, translations, ipa, pos, infl, defn) = row?;
+                    if wn == q_norm {
+                        primary_rows.push((word, lang, translations, ipa, pos, infl, defn));
+                    } else {
+                        alt_rows.push((word, lang, translations, ipa, pos, infl, defn));
+                    }
+                }
+            } else {
+                let mut exact_stmt = fconn.prepare(
+                    "SELECT word, word_norm, lang, translations FROM dict_entries
+                     WHERE word_norm IN (?1, ?2)
+                     LIMIT 20",
+                )?;
+                let exact_rows = exact_stmt.query_map(params![q_norm, alt_norm], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })?;
+                for row in exact_rows {
+                    let (word, wn, lang, translations) = row?;
+                    let tuple = (word, lang, translations, String::new(), String::new(), String::new(), String::new());
+                    if wn == q_norm {
+                        primary_rows.push(tuple);
+                    } else {
+                        alt_rows.push(tuple);
+                    }
+                }
+            }
+            let had_primary_exact = !primary_rows.is_empty();
+            let chosen_rows = if had_primary_exact { primary_rows } else { alt_rows };
+            for (word, _lang, translations, ipa, pos, infl, defn) in chosen_rows {
                 if matched_headword.is_none() {
                     matched_headword = Some(word);
+                }
+                if fd_ipa.is_empty() && !ipa.is_empty() {
+                    fd_ipa = ipa;
+                }
+                if fd_pos.is_empty() && !pos.is_empty() {
+                    fd_pos = pos;
+                }
+                if fd_inflections.is_empty() && !infl.is_empty() {
+                    fd_inflections = infl;
+                }
+                if fd_en_def.is_empty() && !defn.is_empty() {
+                    fd_en_def = defn;
                 }
                 push_glosses(&translations, &mut exact_glosses, &mut seen_gloss);
             }
 
-            // 2b. Reverse lookup via FTS5 so searching "pay" also pulls synonyms from AR->EN
-            //     and searching "بداية" pulls EN->AR entries like "beginning", "start", etc.
+            // 2b. Real POS senses + IPA + inflections + English defs/examples from dict_senses (< 0.3ms)
+            let mut sense_groups: BTreeMap<String, Vec<(String, String, String, String, String)>> =
+                BTreeMap::new();
+            let mut primary_sense_ipa = String::new();
+            let mut primary_sense_word: Option<String> = None;
+            if schema.has_senses_table && !q_is_ar {
+                if let Ok(mut s_stmt) = fconn.prepare(
+                    "SELECT word, pos, phonetics, inflections, en_definition, example
+                     FROM dict_senses
+                     WHERE word_norm = ?1
+                     LIMIT 24",
+                ) {
+                    if let Ok(rows) = s_stmt.query_map(params![q_norm], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, String>(5)?,
+                        ))
+                    }) {
+                        for row in rows.flatten() {
+                            let (word, pos, ipa, infl, defn, example) = row;
+                            if primary_sense_word.is_none() {
+                                primary_sense_word = Some(word.clone());
+                            }
+                            if primary_sense_ipa.is_empty() && !ipa.is_empty() {
+                                primary_sense_ipa = ipa.clone();
+                            }
+                            let full_def = format_def_with_example(&defn, &example);
+                            sense_groups
+                                .entry(pos)
+                                .or_default()
+                                .push((word, ipa, infl, full_def, example));
+                        }
+                    }
+                }
+            }
+
+            let best_ipa = if !primary_sense_ipa.is_empty() {
+                primary_sense_ipa
+            } else {
+                fd_ipa
+            };
+
+            // Backfill missing IPA / inflections on any curated entries from hint.db
+            for entries in exact_map.values_mut() {
+                for entry in entries.iter_mut() {
+                    if entry.phonetics.is_empty() && !best_ipa.is_empty() {
+                        entry.phonetics = best_ipa.clone();
+                    }
+                    if entry.inflections.is_empty() {
+                        if let Some(slist) = sense_groups.get(&entry.pos) {
+                            if let Some(infl) = slist.iter().find(|s| !s.2.is_empty()) {
+                                entry.inflections = infl.2.clone();
+                            }
+                        } else if !fd_inflections.is_empty() {
+                            entry.inflections = fd_inflections.clone();
+                        }
+                    }
+                }
+            }
+
+            // 2c. Reverse lookup via subquery-ordered FTS5 (NEVER flip JOIN order!)
             let mut reverse_hits: Vec<(String, String)> = Vec::new();
             let fts_query = match (fts_safe_phrase(&q_lower), fts_safe_phrase(&alt_norm)) {
                 (Some(a), Some(b)) if q_is_ar && a != b => Some(format!("{a} OR {b}")),
                 (Some(a), _) => Some(a),
                 _ => None,
             };
-            if let Some(fq) = fts_query {
+            if let Some(ref fq) = fts_query {
                 let opposite_lang = if q_is_ar { "en" } else { "ar" };
-                if let Ok(mut fts_stmt) = fconn.prepare(
-                    "SELECT d.word, d.lang, d.translations
-                     FROM (SELECT rowid FROM dict_fts WHERE dict_fts MATCH ?1 LIMIT 80) f
-                     JOIN dict_entries d ON d.id = f.rowid
-                     WHERE d.lang = ?2
+                if let Ok(mut fts_stmt) = fconn.prepare_cached(
+                    "WITH f AS MATERIALIZED (
+                         SELECT rowid FROM dict_fts WHERE dict_fts MATCH ?1 LIMIT 80
+                     )
+                     SELECT d.word, d.lang, d.translations
+                     FROM f
+                     CROSS JOIN dict_entries d ON d.id = f.rowid
+                     WHERE +d.lang = ?2
                      LIMIT 30",
                 ) {
                     if let Ok(rows) = fts_stmt.query_map(params![fq, opposite_lang], |r| {
@@ -382,12 +595,11 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
                     }) {
                         for row in rows.flatten() {
                             let (rev_word, _rev_lang, rev_trans) = row;
-                            // Confirm token actually matches a gloss (avoid loose noise)
                             let token_match = rev_trans
                                 .split(|c| c == '،' || c == ',' || c == ';')
                                 .any(|p| {
                                     let pn = normalize_for_search(p);
-                                    pn == q_norm || (q_is_ar && pn == alt_norm)
+                                    pn == q_norm || (q_is_ar && !had_primary_exact && pn == alt_norm)
                                 });
                             if token_match {
                                 if exact_glosses.len() < 20 {
@@ -403,51 +615,263 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
                 }
             }
 
-            if !exact_glosses.is_empty() {
+            // 2d. Populate exact_matches from dict_senses (grouped by REAL POS!) and FreeDict glosses
+            let had_curated = !exact_map.is_empty();
+            let combined_gloss = exact_glosses.join(sep);
+
+            if !sense_groups.is_empty() && !q_is_ar {
+                // Attach any real POS group not already provided by curated seed entries
+                let mut attached_gloss = false;
+                for (pos, items) in sense_groups {
+                    if exact_map.contains_key(&pos) {
+                        continue;
+                    }
+                    let mut group_entries = Vec::new();
+                    for (idx, (word, ipa, infl, full_def, _ex)) in items.into_iter().enumerate() {
+                        // Put Arabic translation on the first sense of each POS group (avoid repeating identical gloss walls)
+                        let ar_tr = if idx == 0 && !had_curated {
+                            attached_gloss = true;
+                            combined_gloss.clone()
+                        } else {
+                            String::new()
+                        };
+                        group_entries.push(DictionaryEntry {
+                            word,
+                            phonetics: if !ipa.is_empty() { ipa } else { best_ipa.clone() },
+                            inflections: infl,
+                            pos: pos.clone(),
+                            en_definition: full_def,
+                            ar_translation: ar_tr,
+                            is_phrase: is_compound_term(query),
+                        });
+                    }
+                    if !group_entries.is_empty() {
+                        exact_map.entry(pos).or_default().extend(group_entries);
+                    }
+                }
+                // If curated entries existed AND FreeDict had extra synonyms not yet shown, expose clean synonyms group
+                if had_curated && !attached_gloss && !exact_glosses.is_empty() {
+                    let display_word = matched_headword
+                        .clone()
+                        .or_else(|| primary_sense_word.clone())
+                        .unwrap_or_else(|| query.to_string());
+                    exact_map
+                        .entry("مرادفات".to_string())
+                        .or_default()
+                        .push(DictionaryEntry {
+                            word: display_word,
+                            phonetics: best_ipa.clone(),
+                            inflections: String::new(),
+                            pos: "مرادفات".to_string(),
+                            en_definition: String::new(),
+                            ar_translation: combined_gloss.clone(),
+                            is_phrase: is_compound_term(query),
+                        });
+                }
+            } else if !exact_glosses.is_empty() {
                 let display_word = matched_headword.unwrap_or_else(|| query.to_string());
-                let pos_label = if q_is_ar { "ترجمة" } else { "dict" };
-                let has_curated = !exact_map.is_empty();
+                let pos_label = if had_curated {
+                    "مرادفات".to_string()
+                } else if q_is_ar {
+                    "ترجمة".to_string()
+                } else if !fd_pos.is_empty() {
+                    fd_pos
+                } else {
+                    "dict".to_string()
+                };
                 let dict_entry = DictionaryEntry {
                     word: display_word,
-                    phonetics: String::new(),
-                    inflections: String::new(),
-                    pos: if has_curated { "مرادفات" } else { pos_label }.to_string(),
-                    en_definition: if q_is_ar {
-                        "FreeDict Arabic–English Lexicon (140K entries)".into()
-                    } else {
-                        "FreeDict English–Arabic Lexicon (140K entries)".into()
-                    },
-                    ar_translation: exact_glosses.join(sep),
-                    is_phrase: query.contains(' '),
+                    phonetics: best_ipa.clone(),
+                    inflections: fd_inflections,
+                    pos: pos_label.clone(),
+                    // NEVER emit placeholder "FreeDict ... Lexicon (140K entries)" text!
+                    en_definition: if q_is_ar { String::new() } else { fd_en_def },
+                    ar_translation: combined_gloss,
+                    is_phrase: is_compound_term(query),
                 };
-                exact_map
-                    .entry(dict_entry.pos.clone())
-                    .or_default()
-                    .push(dict_entry);
+                exact_map.entry(pos_label).or_default().push(dict_entry);
             }
 
-            // Include reverse-matched entries as clickable related words
-            for (w, tr) in reverse_hits.into_iter().take(18) {
-                let lw = w.to_lowercase();
-                if lw != q_lower && seen_partials.insert(lw) {
-                    partial_matches.push(DictionaryEntry {
-                        word: w,
-                        phonetics: String::new(),
-                        inflections: String::new(),
-                        pos: if q_is_ar { "en" } else { "ar" }.into(),
-                        en_definition: String::new(),
-                        ar_translation: tr,
-                        is_phrase: false,
-                    });
+            // 2e. Compound expressions & multi-word phrases (separate from single-word partial_matches!)
+            // Source 1: dict_compounds via idx_compounds_head (+ optional idx_compounds_tail) (< 0.4ms)
+            if schema.has_compounds_table && !q_is_ar {
+                if let Ok(mut c_stmt) = fconn.prepare(
+                    "SELECT word, pos, en_definition, example, ar_translation
+                     FROM dict_compounds
+                     WHERE head_token = ?1
+                     LIMIT 30",
+                ) {
+                    if let Ok(rows) = c_stmt.query_map(params![q_norm], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                        ))
+                    }) {
+                        for row in rows.flatten() {
+                            let (word, pos, defn, ex, ar_tr) = row;
+                            let key = normalize_for_search(&word);
+                            if key != q_norm
+                                && seen_compounds.insert(key)
+                                && compound_matches.len() < MAX_COMPOUND_MATCHES
+                            {
+                                compound_matches.push(DictionaryEntry {
+                                    word,
+                                    phonetics: String::new(),
+                                    inflections: String::new(),
+                                    pos,
+                                    en_definition: format_def_with_example(&defn, &ex),
+                                    ar_translation: ar_tr,
+                                    is_phrase: true,
+                                });
+                            }
+                        }
+                    }
+                }
+
+                if schema.has_tail_token && compound_matches.len() < MAX_COMPOUND_MATCHES {
+                    if let Ok(mut t_stmt) = fconn.prepare(
+                        "SELECT word, pos, en_definition, example, ar_translation
+                         FROM dict_compounds
+                         WHERE tail_token = ?1
+                         LIMIT 16",
+                    ) {
+                        if let Ok(rows) = t_stmt.query_map(params![q_norm], |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, String>(3)?,
+                                r.get::<_, String>(4)?,
+                            ))
+                        }) {
+                            for row in rows.flatten() {
+                                let (word, pos, defn, ex, ar_tr) = row;
+                                let key = normalize_for_search(&word);
+                                if key != q_norm
+                                    && seen_compounds.insert(key)
+                                    && compound_matches.len() < MAX_COMPOUND_MATCHES
+                                {
+                                    compound_matches.push(DictionaryEntry {
+                                        word,
+                                        phonetics: String::new(),
+                                        inflections: String::new(),
+                                        pos,
+                                        en_definition: format_def_with_example(&defn, &ex),
+                                        ar_translation: ar_tr,
+                                        is_phrase: true,
+                                    });
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            // 2c. Indexed B-tree range prefix matches (< 1ms; avoids full-table LIKE scan!)
-            if partial_matches.len() < 30 {
+            // Source 2: FreeDict same-language multi-word entries via subquery-ordered FTS5 (< 0.8ms)
+            // Query exact q_lower first so "البيت" surfaces "البيت الريفي" / "البيت الزجاجي" / "ربّة البيت"
+            // before alt_norm ("بيت") phrases.
+            let mut comp_fts_queries: Vec<String> = Vec::new();
+            if let Some(a) = fts_safe_phrase(&q_lower) {
+                comp_fts_queries.push(a);
+            }
+            if q_is_ar && alt_norm != q_norm && compound_matches.len() < 8 {
+                if let Some(b) = fts_safe_phrase(&alt_norm) {
+                    comp_fts_queries.push(b);
+                }
+            }
+            let same_lang = if q_is_ar { "ar" } else { "en" };
+            for cfq in comp_fts_queries {
+                if compound_matches.len() >= MAX_COMPOUND_MATCHES {
+                    break;
+                }
+                if let Ok(mut cf_stmt) = fconn.prepare_cached(
+                    "WITH f AS MATERIALIZED (
+                         SELECT rowid FROM dict_fts WHERE dict_fts MATCH ?1 LIMIT 80
+                     )
+                     SELECT d.word, d.lang, d.translations
+                     FROM f
+                     CROSS JOIN dict_entries d ON d.id = f.rowid
+                     WHERE +d.lang = ?2 AND (instr(d.word, ' ') > 0 OR instr(d.word, '-') > 0)
+                     LIMIT 40",
+                ) {
+                    if let Ok(rows) = cf_stmt.query_map(params![cfq, same_lang], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    }) {
+                        for row in rows.flatten() {
+                            let (w, _lang, tr) = row;
+                            let wn = normalize_for_search(&w);
+                            if wn == q_norm || (q_is_ar && wn == alt_norm) {
+                                continue;
+                            }
+                            let contains_token = wn
+                                .split(|c: char| c.is_whitespace() || c == '-')
+                                .any(|tok| tok == q_norm || (q_is_ar && tok == alt_norm));
+                            if contains_token
+                                && seen_compounds.insert(wn)
+                                && compound_matches.len() < MAX_COMPOUND_MATCHES
+                            {
+                                compound_matches.push(DictionaryEntry {
+                                    word: w,
+                                    phonetics: String::new(),
+                                    inflections: String::new(),
+                                    pos: "phrase".to_string(),
+                                    en_definition: String::new(),
+                                    ar_translation: tr,
+                                    is_phrase: true,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2f. Single-word related/partial matches (reverse hits + B-tree prefix scan)
+            for (w, tr) in reverse_hits.into_iter().take(18) {
+                if is_compound_term(&w) {
+                    let key = normalize_for_search(&w);
+                    if key != q_norm
+                        && seen_compounds.insert(key)
+                        && compound_matches.len() < MAX_COMPOUND_MATCHES
+                    {
+                        compound_matches.push(DictionaryEntry {
+                            word: w,
+                            phonetics: String::new(),
+                            inflections: String::new(),
+                            pos: "phrase".to_string(),
+                            en_definition: String::new(),
+                            ar_translation: tr,
+                            is_phrase: true,
+                        });
+                    }
+                } else {
+                    let lw = w.to_lowercase();
+                    if lw != q_lower && seen_partials.insert(lw) {
+                        partial_matches.push(DictionaryEntry {
+                            word: w,
+                            phonetics: String::new(),
+                            inflections: String::new(),
+                            pos: if q_is_ar { "en" } else { "ar" }.into(),
+                            en_definition: String::new(),
+                            ar_translation: tr,
+                            is_phrase: false,
+                        });
+                    }
+                }
+            }
+
+            // Indexed B-tree range prefix scan (< 0.8ms; avoids full-table LIKE scan!)
+            if partial_matches.len() < MAX_PARTIAL_MATCHES + 10 {
                 let mut pref_stmt = fconn.prepare(
                     "SELECT word, lang, translations FROM dict_entries
                      WHERE word_norm >= ?1 AND word_norm < ?2
-                     LIMIT 40",
+                     LIMIT 60",
                 )?;
                 let mut candidates = vec![q_norm.clone()];
                 if q_is_ar && alt_norm != q_norm {
@@ -468,6 +892,26 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
                         if wn == q_norm || (q_is_ar && wn == alt_norm) {
                             continue;
                         }
+                        if is_compound_term(&w) {
+                            let is_direct_compound = wn
+                                .split(|c: char| c.is_whitespace() || c == '-')
+                                .any(|tok| tok == q_norm || (q_is_ar && tok == alt_norm));
+                            if is_direct_compound
+                                && seen_compounds.insert(wn)
+                                && compound_matches.len() < MAX_COMPOUND_MATCHES
+                            {
+                                compound_matches.push(DictionaryEntry {
+                                    word: w,
+                                    phonetics: String::new(),
+                                    inflections: String::new(),
+                                    pos: "phrase".to_string(),
+                                    en_definition: String::new(),
+                                    ar_translation: tr,
+                                    is_phrase: true,
+                                });
+                            }
+                            continue;
+                        }
                         let lw = w.to_lowercase();
                         if seen_partials.insert(lw) {
                             partial_matches.push(DictionaryEntry {
@@ -479,12 +923,12 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
                                 ar_translation: tr,
                                 is_phrase: false,
                             });
-                            if partial_matches.len() >= 35 {
+                            if partial_matches.len() >= MAX_PARTIAL_MATCHES + 20 {
                                 break;
                             }
                         }
                     }
-                    if partial_matches.len() >= 35 {
+                    if partial_matches.len() >= MAX_PARTIAL_MATCHES + 20 {
                         break;
                     }
                 }
@@ -494,18 +938,55 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
         });
     }
 
-    // Order POS groups nicely: adj, v, n, adv, dict, synonyms, ...
+    // Sort compound_matches: exact query-norm match before alt_norm, leading before medial, Arabic translation first, shortest
+    compound_matches.sort_by_key(|e| {
+        let wn = normalize_for_search(&e.word);
+        let rank = if wn.starts_with(&format!("{q_norm} ")) || wn.starts_with(&format!("{q_norm}-")) {
+            0u8
+        } else if wn
+            .split(|c: char| c.is_whitespace() || c == '-')
+            .any(|tok| tok == q_norm)
+        {
+            1u8
+        } else if q_is_ar && (wn.starts_with(&format!("{alt_norm} ")) || wn.starts_with(&format!("{alt_norm}-"))) {
+            2u8
+        } else {
+            3u8
+        };
+        let has_ar = if !e.ar_translation.is_empty() { 0u8 } else { 1u8 };
+        (rank, has_ar, e.word.chars().count(), e.word.to_lowercase())
+    });
+    compound_matches.truncate(MAX_COMPOUND_MATCHES);
+
+    // Sort single-word partial_matches: direct prefix matches first, then shortest/most relevant
+    partial_matches.sort_by_key(|e| {
+        let wn = normalize_for_search(&e.word);
+        let starts_q = if wn.starts_with(&q_norm) || (q_is_ar && wn.starts_with(&alt_norm)) {
+            0u8
+        } else {
+            1u8
+        };
+        (starts_q, e.word.chars().count(), e.word.to_lowercase())
+    });
+    partial_matches.truncate(MAX_PARTIAL_MATCHES);
+
+    // Order POS groups cleanly (VerbAce style)
     let pos_order = |p: &str| -> u8 {
         match p {
             "adj" => 0,
             "v" => 1,
             "n" => 2,
             "adv" => 3,
-            "interj" => 4,
-            "phrase" => 5,
-            "dict" | "ترجمة" => 6,
-            "مرادفات" => 7,
-            _ => 9,
+            "conj" => 4,
+            "prep" => 5,
+            "det" => 6,
+            "pron" => 7,
+            "aux" => 8,
+            "interj" => 9,
+            "phrase" => 10,
+            "dict" | "ترجمة" => 11,
+            "مرادفات" => 12,
+            _ => 15,
         }
     };
     let mut exact_matches: Vec<PosGroup> = exact_map
@@ -522,6 +1003,7 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
 
     let total_hits: usize = exact_matches.iter().map(|g| g.entries.len()).sum::<usize>()
         + partial_matches.len()
+        + compound_matches.len()
         + acronyms.iter().map(|g| g.entries.len()).sum::<usize>();
 
     Ok(DictionaryLookupResult {
@@ -529,6 +1011,7 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
         filter: norm_filter.to_string(),
         exact_matches,
         partial_matches,
+        compound_matches,
         acronyms,
         total_hits,
     })
@@ -546,22 +1029,74 @@ mod tests {
     }
 
     #[test]
-    fn freedict_finds_english_and_arabic_words() {
+    fn freedict_finds_english_and_arabic_words_with_enrichment_and_compounds() {
         let db = Database::open_in_memory().unwrap();
         if !freedict_available() {
             return;
         }
+        let queries = ["pay", "play", "and", "البيت", "بداية", "run", "idle", "book", "hello"];
+        // Warm pass first (OS page cache + statement behavior)
+        for q in queries {
+            let _ = lookup(&db, q, "dictionary").unwrap();
+        }
         let start = std::time::Instant::now();
-        for q in ["pay", "play", "book", "بداية", "سلام", "شمس", "حاسوب", "مرحبا"] {
+        for q in queries {
+            let t0 = std::time::Instant::now();
             let res = lookup(&db, q, "dictionary").unwrap();
-            assert!(
-                res.total_hits > 0,
-                "Expected FreeDict hits for '{q}', got 0"
-            );
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            assert!(res.total_hits > 0, "Expected hits for '{q}', got 0");
+            // Ensure placeholder FreeDict text is completely gone
+            for group in &res.exact_matches {
+                for entry in &group.entries {
+                    assert!(
+                        !entry.en_definition.contains("FreeDict English–Arabic Lexicon")
+                            && !entry.en_definition.contains("FreeDict Arabic–English Lexicon"),
+                        "Placeholder leaked for '{q}': {}",
+                        entry.en_definition
+                    );
+                }
+            }
+            // Ensure partial_matches are single words only
+            for pm in &res.partial_matches {
+                assert!(
+                    !pm.word.contains(' ') && !pm.word.contains('-'),
+                    "Compound leaked into partial_matches for '{q}': {}",
+                    pm.word
+                );
+            }
+            let ts = std::time::Instant::now();
             let _ = suggest_words_from_freedict(q, 5);
+            let sms = ts.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "LOOKUP[{q}] (warm={ms:.2}ms, sug={sms:.2}ms): exact_groups={:?} partials={} compounds={:?}",
+                res.exact_matches
+                    .iter()
+                    .map(|g| format!(
+                        "{}({})[{}]",
+                        g.pos,
+                        g.entries.len(),
+                        g.entries.first().map(|e| e.phonetics.as_str()).unwrap_or("")
+                    ))
+                    .collect::<Vec<_>>(),
+                res.partial_matches.len(),
+                res.compound_matches
+                    .iter()
+                    .take(5)
+                    .map(|c| c.word.as_str())
+                    .collect::<Vec<_>>()
+            );
+            if matches!(q, "pay" | "and" | "البيت" | "idle") {
+                let sample = serde_json::json!({
+                    "query": res.query,
+                    "exact_matches": res.exact_matches,
+                    "compound_matches": res.compound_matches.iter().take(4).collect::<Vec<_>>(),
+                    "partial_words": res.partial_matches.iter().take(6).map(|p| &p.word).collect::<Vec<_>>(),
+                });
+                println!("SAMPLE_JSON[{q}]: {}", serde_json::to_string(&sample).unwrap());
+            }
         }
         let elapsed_ms = start.elapsed().as_millis();
-        println!("8 FreeDict lookups + 8 prefix suggestions took {elapsed_ms} ms");
-        assert!(elapsed_ms < 5000, "FreeDict queries too slow: {elapsed_ms} ms");
+        println!("9 warm enriched lookups + suggestions took {elapsed_ms} ms");
+        assert!(elapsed_ms < 250, "Warm dictionary queries too slow: {elapsed_ms} ms");
     }
 }

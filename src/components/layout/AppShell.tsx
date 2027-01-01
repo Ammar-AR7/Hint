@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import {
   BookOpen,
+  Compass,
   Cpu,
   FileText,
   Globe,
@@ -212,6 +213,20 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
             )}
           </button>
 
+          {/* Guided tour replay button */}
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('hint://start-tour'))}
+            title={t.sidebar.guidedTour}
+            className={cn(
+              'w-full flex items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--brand-primary)] hover:bg-slate-500/10 transition-colors',
+              sidebarCollapsed ? 'p-2' : 'px-2.5 py-2'
+            )}
+          >
+            <Compass className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+            {!sidebarCollapsed && <span className="truncate">{t.sidebar.guidedTour}</span>}
+          </button>
+
           {/* Theme & Language toggles */}
           <div className={cn('grid gap-2', sidebarCollapsed ? 'grid-cols-1' : 'grid-cols-2')}>
             <button
@@ -253,7 +268,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
 
       {/* Main Content */}
       <main className="flex-1 min-w-0 h-full overflow-y-auto">
-        <div className="max-w-6xl mx-auto p-6 h-full">{children}</div>
+        <div className="max-w-6xl mx-auto p-6 pb-20 min-h-full">{children}</div>
       </main>
 
       {/* Lightweight Toast Stack */}

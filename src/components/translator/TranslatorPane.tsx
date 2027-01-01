@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   BookOpen,
@@ -7,13 +7,14 @@ import {
   ExternalLink,
   FileUp,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Trash2,
   Volume2,
   Zap,
 } from 'lucide-react';
-import { Badge, Button, Card, ProgressBar, cn } from '@/shared/ui';
+import { Badge, Button, Card, ProgressBar, Switch, cn } from '@/shared/ui';
 import { useAppStore } from '@/store/useAppStore';
 import { getTranslations } from '@/core/i18n';
 import {
@@ -64,6 +65,43 @@ export const TranslatorPane: React.FC = () => {
     statusText: string;
   } | null>(null);
   const [isFavorited, setIsFavorited] = useState(false);
+  const [autoTranslate, setAutoTranslate] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('hint-auto-translate') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const advancedRef = useRef<HTMLDivElement | null>(null);
+  const translateReqIdRef = useRef(0);
+  const lastTranslatedKeyRef = useRef('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('hint-auto-translate', String(autoTranslate));
+    } catch {
+      // ignore storage errors
+    }
+  }, [autoTranslate]);
+
+  useEffect(() => {
+    if (!advancedOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (advancedRef.current && !advancedRef.current.contains(e.target as Node)) {
+        setAdvancedOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAdvancedOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [advancedOpen]);
 
   useEffect(() => {
     if (pendingTranslatorText) {
@@ -95,6 +133,9 @@ export const TranslatorPane: React.FC = () => {
   const handleTranslate = async (overrideText?: string) => {
     const clean = (overrideText ?? inputText).trim();
     if (!clean) return;
+    const reqId = ++translateReqIdRef.current;
+    const key = `${clean}|${sourceLang}|${targetLang}|${codeShield}|${smartRouting}`;
+    lastTranslatedKeyRef.current = key;
     setLoading(true);
     setIsFavorited(false);
     try {
@@ -107,6 +148,7 @@ export const TranslatorPane: React.FC = () => {
         codeShield,
         source: 'pane',
       });
+      if (reqId !== translateReqIdRef.current) return;
       setResult(res);
       addHistoryItem({
         id: Date.now(),
@@ -120,9 +162,27 @@ export const TranslatorPane: React.FC = () => {
         createdAt: new Date().toISOString(),
       });
     } finally {
-      setLoading(false);
+      if (reqId === translateReqIdRef.current) {
+        setLoading(false);
+      }
     }
   };
+
+  useEffect(() => {
+    if (!autoTranslate) return;
+    const clean = inputText.trim();
+    if (!clean) {
+      lastTranslatedKeyRef.current = '';
+      return;
+    }
+    const key = `${clean}|${sourceLang}|${targetLang}|${codeShield}|${smartRouting}`;
+    if (key === lastTranslatedKeyRef.current) return;
+    const timer = window.setTimeout(() => {
+      void handleTranslate(clean);
+    }, 450);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoTranslate, inputText, sourceLang, targetLang, codeShield, smartRouting]);
 
   const handleCopy = async (text: string) => {
     try {
@@ -422,36 +482,58 @@ export const TranslatorPane: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="relative" ref={advancedRef}>
           <button
             type="button"
-            onClick={() => setCodeShield(!codeShield)}
-            title={t.translator.codeShieldDesc}
+            onClick={() => setAdvancedOpen((v) => !v)}
+            aria-expanded={advancedOpen}
             className={cn(
-              'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors',
-              codeShield
-                ? 'bg-[var(--brand-secondary)]/10 text-[var(--brand-secondary)] border-[var(--brand-secondary)]/30'
-                : 'bg-slate-500/5 text-[var(--muted-text,#52606D)] border-[var(--surface-border,#E5E0D5)]'
+              'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors',
+              advancedOpen
+                ? 'bg-[var(--primary-soft)] text-[var(--brand-primary)] border-[var(--brand-primary)]/40'
+                : 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-subtle)] hover:bg-slate-500/10'
             )}
           >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>{t.translator.codeShield}</span>
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+            <span>{t.translator.advancedOptions}</span>
+            <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-[var(--primary-soft)] text-[var(--brand-primary)] tabular-nums">
+              {Number(codeShield) + Number(smartRouting)}/2
+            </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setSmartRouting(!smartRouting)}
-            title={t.translator.smartRoutingDesc}
-            className={cn(
-              'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors',
-              smartRouting
-                ? 'bg-[var(--brand-primary)]/10 text-[var(--brand-primary)] border-[var(--brand-primary)]/30'
-                : 'bg-slate-500/5 text-[var(--muted-text,#52606D)] border-[var(--surface-border,#E5E0D5)]'
-            )}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>{t.translator.smartRouting}</span>
-          </button>
+          {advancedOpen && (
+            <div className="absolute end-0 mt-2 w-80 max-w-[calc(100vw-2rem)] z-40 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl p-4 space-y-4">
+              <div className="flex items-start gap-2.5">
+                <div className="w-7 h-7 rounded-lg bg-[var(--brand-secondary)]/15 text-[var(--brand-secondary)] flex items-center justify-center shrink-0 mt-0.5">
+                  <ShieldCheck className="w-4 h-4" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <Switch
+                    checked={codeShield}
+                    onChange={setCodeShield}
+                    label={t.translator.codeShield}
+                    description={t.translator.codeShieldDesc}
+                    className="w-full"
+                  />
+                </div>
+              </div>
+
+              <div className="border-t border-[var(--border-subtle)] pt-3.5 flex items-start gap-2.5">
+                <div className="w-7 h-7 rounded-lg bg-[var(--brand-primary)]/15 text-[var(--brand-primary)] flex items-center justify-center shrink-0 mt-0.5">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <Switch
+                    checked={smartRouting}
+                    onChange={setSmartRouting}
+                    label={t.translator.smartRouting}
+                    description={t.translator.smartRoutingDesc}
+                    className="w-full"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -554,15 +636,27 @@ export const TranslatorPane: React.FC = () => {
               </Button>
             </div>
 
-            <Button
-              size="sm"
-              loading={loading}
-              disabled={!inputText.trim()}
-              onClick={() => void handleTranslate()}
-            >
-              <Zap className="w-3.5 h-3.5" />
-              {loading ? t.translator.translating : t.translator.translateBtn}
-            </Button>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoTranslate}
+                  onChange={(e) => setAutoTranslate(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded accent-[var(--brand-primary)] cursor-pointer"
+                />
+                <span>{t.translator.autoTranslate}</span>
+              </label>
+
+              <Button
+                size="sm"
+                loading={loading}
+                disabled={!inputText.trim()}
+                onClick={() => void handleTranslate()}
+              >
+                <Zap className="w-3.5 h-3.5" />
+                {loading ? t.translator.translating : t.translator.translateBtn}
+              </Button>
+            </div>
           </div>
         </Card>
 

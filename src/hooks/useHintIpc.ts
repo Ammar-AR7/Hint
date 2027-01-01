@@ -4,6 +4,7 @@ import type {
   AppRule,
   DictionaryEntry,
   DictionaryFilter,
+  DictionaryMatchItem,
   DictionarySearchResponse,
   DocumentExportFormat,
   GlossaryEntry,
@@ -14,6 +15,7 @@ import type {
   SuggestionItem,
   TranslationRequest,
   TranslationResult,
+  TypingDiagnostics,
 } from '@/types';
 
 export function isTauriRuntime(): boolean {
@@ -508,6 +510,15 @@ function parseInflections(raw?: string | string[] | null): string[] {
     .filter(Boolean);
 }
 
+function cleanEnDef(raw?: string | null): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (/^FreeDict\s+(Arabic[–-]English|English[–-]Arabic)\s+Lexicon/i.test(trimmed)) {
+    return '';
+  }
+  return trimmed;
+}
+
 export async function searchDictionary(
   query: string,
   filter: DictionaryFilter = 'all'
@@ -525,11 +536,20 @@ export async function searchDictionary(
             inflections?: string | string[];
             en_definition?: string;
             ar_translation?: string;
+            example_en?: string;
+            example_ar?: string;
           }>;
+        }>;
+        compound_matches?: Array<{
+          word: string;
+          pos?: string;
+          en_definition?: string;
+          ar_translation?: string;
         }>;
         partial_matches?: Array<{
           word: string;
           pos?: string;
+          en_definition?: string;
           ar_translation?: string;
         }>;
         acronyms?: Array<{
@@ -546,10 +566,17 @@ export async function searchDictionary(
 
       const exactGroups = raw.exact_matches ?? [];
       const firstEntry = exactGroups[0]?.entries?.[0];
-      const partialMatches = (raw.partial_matches ?? []).map((p) => ({
+      const partialMatches: DictionaryMatchItem[] = (raw.partial_matches ?? []).map((p) => ({
         term: p.word,
         pos: p.pos,
+        enDefinition: cleanEnDef(p.en_definition) || undefined,
         arTranslation: p.ar_translation ?? '',
+      }));
+      const compoundMatches: DictionaryMatchItem[] = (raw.compound_matches ?? []).map((c) => ({
+        term: c.word,
+        pos: c.pos,
+        enDefinition: cleanEnDef(c.en_definition) || undefined,
+        arTranslation: c.ar_translation ?? '',
       }));
 
       const dictionaryEntry: DictionaryEntry | null =
@@ -561,8 +588,10 @@ export async function searchDictionary(
               exactSenses: exactGroups.flatMap((g) =>
                 (g.entries ?? []).map((e) => ({
                   pos: g.pos,
-                  enDefinition: e.en_definition ?? '',
+                  enDefinition: cleanEnDef(e.en_definition),
                   arTranslation: e.ar_translation ?? '',
+                  exampleEn: e.example_en || undefined,
+                  exampleAr: e.example_ar || undefined,
                 }))
               ),
               partialMatches,
@@ -591,7 +620,7 @@ export async function searchDictionary(
           : null;
 
       const suggestions: DictionarySearchResponse['suggestions'] = !dictionaryEntry
-        ? partialMatches.slice(0, 10).map((pm) => ({
+        ? partialMatches.slice(0, 12).map((pm) => ({
             term: pm.term,
             kind: 'word' as const,
             previewAr: pm.arTranslation,
@@ -602,6 +631,8 @@ export async function searchDictionary(
         query: raw.query,
         dictionaryEntry,
         acronymEntry,
+        compoundMatches,
+        partialMatches,
         suggestions,
       };
     } catch (err) {
@@ -611,7 +642,14 @@ export async function searchDictionary(
 
   const clean = query.trim();
   if (!clean) {
-    return { query: '', dictionaryEntry: null, acronymEntry: null, suggestions: [] };
+    return {
+      query: '',
+      dictionaryEntry: null,
+      acronymEntry: null,
+      compoundMatches: [],
+      partialMatches: [],
+      suggestions: [],
+    };
   }
 
   const lower = clean.toLowerCase();
@@ -621,6 +659,19 @@ export async function searchDictionary(
     filter !== 'acronyms' ? MOCK_DICTIONARY[lower] ?? null : null;
   const acronymEntry =
     filter !== 'dictionary' ? MOCK_ACRONYMS[upper] ?? null : null;
+
+  const compoundMatches: DictionaryMatchItem[] = dictionaryEntry
+    ? [
+        ...dictionaryEntry.partialMatches.filter((pm) => pm.term.includes(' ')),
+        ...dictionaryEntry.collocations.map((c) => ({
+          term: c.phrase,
+          arTranslation: c.arTranslation,
+        })),
+      ]
+    : [];
+  const partialMatches: DictionaryMatchItem[] = dictionaryEntry
+    ? dictionaryEntry.partialMatches.filter((pm) => !pm.term.includes(' '))
+    : [];
 
   const suggestions: DictionarySearchResponse['suggestions'] = [];
   if (filter !== 'acronyms') {
@@ -646,7 +697,14 @@ export async function searchDictionary(
     });
   }
 
-  return { query: clean, dictionaryEntry, acronymEntry, suggestions };
+  return {
+    query: clean,
+    dictionaryEntry,
+    acronymEntry,
+    compoundMatches,
+    partialMatches,
+    suggestions,
+  };
 }
 
 interface RustModelTierInfo {
@@ -895,6 +953,52 @@ export async function openMainWindow(_tab?: string): Promise<void> {
       console.warn('[Hint IPC] show_main_window fallback:', err);
     }
   }
+}
+
+export async function openMainWindowWithText(text?: string): Promise<void> {
+  const clean = (text ?? '').trim();
+  if (isTauriRuntime()) {
+    try {
+      const { emit } = await import('@tauri-apps/api/event');
+      await emit('hint://open-in-translator', { text: clean });
+    } catch (err) {
+      console.warn('[Hint IPC] emit hint://open-in-translator failed:', err);
+    }
+    try {
+      await invoke('show_main_window');
+    } catch (err) {
+      console.warn('[Hint IPC] show_main_window fallback:', err);
+    }
+  }
+}
+
+export async function getTypingDiagnostics(): Promise<TypingDiagnostics | null> {
+  if (isTauriRuntime()) {
+    try {
+      const raw = await invoke<{
+        hook_installed?: boolean;
+        events_received?: number;
+        last_key_ms?: number | null;
+        last_proc?: string | null;
+        last_prefix?: string;
+        last_suggestion_count?: number;
+        last_rule_mode?: string;
+      }>('get_typing_diagnostics');
+      return {
+        hookInstalled: Boolean(raw.hook_installed),
+        eventsReceived: Number(raw.events_received ?? 0),
+        lastKeyMs: raw.last_key_ms ?? null,
+        lastProc: raw.last_proc ?? null,
+        lastPrefix: raw.last_prefix ?? '',
+        lastSuggestionCount: Number(raw.last_suggestion_count ?? 0),
+        lastRuleMode: raw.last_rule_mode ?? '',
+      };
+    } catch (err) {
+      console.warn('[Hint IPC] get_typing_diagnostics failed:', err);
+      return null;
+    }
+  }
+  return null;
 }
 
 export interface DocumentSegment {

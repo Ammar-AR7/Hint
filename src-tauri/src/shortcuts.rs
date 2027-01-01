@@ -262,17 +262,19 @@ mod tests {
 #[cfg(target_os = "windows")]
 mod win_hotkeys {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
-        INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_MENU,
+        INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL,
+        VK_LBUTTON, VK_LMENU, VK_LSHIFT, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RMENU, VK_RSHIFT,
         VK_SHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
-        UnhookWindowsHookEx, MSG, PM_NOREMOVE, WH_MOUSE_LL, WM_APP, WM_HOTKEY, WM_LBUTTONDOWN,
-        WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN,
+        UnhookWindowsHookEx, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL, WM_APP, WM_HOTKEY,
+        WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN,
     };
 
     const ID_INSTANT_TRANSLATE: i32 = 1;
@@ -280,6 +282,117 @@ mod win_hotkeys {
     const ID_TOGGLE_WINDOW: i32 = 3;
     const ID_TOGGLE_TYPING: i32 = 4;
     const WM_RELOAD_HOTKEYS: u32 = WM_APP + 55;
+    const CF_UNICODETEXT: u32 = 13;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetClipboardSequenceNumber() -> u32;
+        fn OpenClipboard(hwnd_new_owner: *mut std::ffi::c_void) -> i32;
+        fn CloseClipboard() -> i32;
+        fn GetClipboardData(u_format: u32) -> *mut std::ffi::c_void;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalLock(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        fn GlobalUnlock(h_mem: *mut std::ffi::c_void) -> i32;
+        fn GlobalSize(h_mem: *mut std::ffi::c_void) -> usize;
+    }
+
+    struct ClipboardGuard;
+    impl Drop for ClipboardGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseClipboard();
+            }
+        }
+    }
+
+    struct GlobalLockGuard(*mut std::ffi::c_void);
+    impl Drop for GlobalLockGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = GlobalUnlock(self.0);
+            }
+        }
+    }
+
+    struct InFlightGuard(&'static AtomicBool);
+    impl Drop for InFlightGuard {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+
+    fn clipboard_seq() -> u32 {
+        unsafe { GetClipboardSequenceNumber() }
+    }
+
+    fn read_clipboard_unicode() -> Option<String> {
+        unsafe {
+            let mut opened = false;
+            for _ in 0..5 {
+                if OpenClipboard(std::ptr::null_mut()) != 0 {
+                    opened = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if !opened {
+                return None;
+            }
+            let _clip_guard = ClipboardGuard;
+
+            let handle = GetClipboardData(CF_UNICODETEXT);
+            if handle.is_null() {
+                return None;
+            }
+            let ptr = GlobalLock(handle) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let _lock_guard = GlobalLockGuard(handle);
+
+            let byte_size = GlobalSize(handle);
+            let max_units = byte_size / std::mem::size_of::<u16>();
+            if max_units == 0 {
+                return None;
+            }
+            let slice = std::slice::from_raw_parts(ptr, max_units);
+            let len = slice.iter().position(|&u| u == 0).unwrap_or(slice.len());
+            if len == 0 {
+                return None;
+            }
+            let text = String::from_utf16_lossy(&slice[..len]).trim().to_string();
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
+        }
+    }
+
+    fn wait_for_trigger_release() {
+        // Give the target app a brief window to finalize click/selection and release modifiers
+        std::thread::sleep(std::time::Duration::from_millis(35));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(120);
+        while std::time::Instant::now() < deadline {
+            let busy = unsafe {
+                let is_down = |vk: VIRTUAL_KEY| (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0;
+                is_down(VK_LBUTTON)
+                    || is_down(VK_RBUTTON)
+                    || is_down(VK_MBUTTON)
+                    || is_down(VK_MENU)
+                    || is_down(VK_SHIFT)
+            };
+            if !busy {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    static CAPTURE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
     static MOUSE_CFG: OnceLock<Mutex<GlobalShortcutsConfig>> = OnceLock::new();
     static MOUSE_APP: OnceLock<AppHandle> = OnceLock::new();
@@ -315,10 +428,14 @@ mod win_hotkeys {
                 },
             },
         };
-        // Release Alt/Shift first so Windows receives clean Ctrl+C instead of Ctrl+Alt+C
+        // Release Alt/Shift (including left/right variants) first so Windows receives clean Ctrl+C
         let inputs = [
             key_ev(VK_MENU, true),
+            key_ev(VK_LMENU, true),
+            key_ev(VK_RMENU, true),
             key_ev(VK_SHIFT, true),
+            key_ev(VK_LSHIFT, true),
+            key_ev(VK_RSHIFT, true),
             key_ev(VK_CONTROL, false),
             key_ev(VIRTUAL_KEY(0x43), false),
             key_ev(VIRTUAL_KEY(0x43), true),
@@ -342,6 +459,9 @@ mod win_hotkeys {
                 _ => None,
             };
             if let Some(btn_name) = btn {
+                let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+                crate::typing::hook::reset_on_click(ms.pt.x, ms.pt.y);
+
                 let mods = current_modifiers_mask();
                 if mods != 0 {
                     let matched_id = MOUSE_CFG.get().and_then(|lock| {
@@ -477,39 +597,73 @@ mod win_hotkeys {
         match id {
             ID_INSTANT_TRANSLATE => {
                 let app_clone = app.clone();
-                std::thread::spawn(move || {
-                    // Wait briefly for Alt+Click release, then send clean Ctrl+C
-                    std::thread::sleep(std::time::Duration::from_millis(120));
-                    send_ctrl_c();
-                    std::thread::sleep(std::time::Duration::from_millis(180));
-                    let mut ps = std::process::Command::new("powershell");
-                    ps.args(["-NoProfile", "-Command", "Get-Clipboard -Raw"]);
-                    #[cfg(target_os = "windows")]
-                    {
-                        use std::os::windows::process::CommandExt;
-                        ps.creation_flags(0x0800_0000);
-                    }
-                    let out = ps.output();
-                    let text = out
-                        .ok()
-                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                        .unwrap_or_default();
+                let click_pos = window_mgr::get_cursor_position();
+                if CAPTURE_IN_FLIGHT
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    std::thread::spawn(move || {
+                        let _guard = InFlightGuard(&CAPTURE_IN_FLIGHT);
+                        wait_for_trigger_release();
+                        let seq_before = clipboard_seq();
+                        send_ctrl_c();
 
-                    window_mgr::show_translation_popup_at_cursor(&app_clone, None, None);
-                    if !text.is_empty() {
-                        let json_text = serde_json::to_string(&text).unwrap_or_else(|_| "\"\"".into());
-                        let app_eval = app_clone.clone();
-                        let _ = app_clone.run_on_main_thread(move || {
-                            if let Some(win) = app_eval.get_webview_window(window_mgr::WIN_TRANSLATION_POPUP) {
-                                let _ = win.eval(&format!("window.__hintTranslate && window.__hintTranslate({json_text});"));
+                        let mut changed = false;
+                        for _ in 0..17 {
+                            std::thread::sleep(std::time::Duration::from_millis(15));
+                            if clipboard_seq() != seq_before {
+                                changed = true;
+                                break;
                             }
-                        });
-                        let _ = app_clone.emit(
-                            "hint://instant-translate-text",
-                            serde_json::json!({ "text": text }),
+                        }
+
+                        let text = if changed {
+                            read_clipboard_unicode().unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+
+                        // Only show the floating popup — never show or focus WIN_MAIN
+                        window_mgr::show_translation_popup_at_cursor(
+                            &app_clone,
+                            Some(click_pos.x + 14),
+                            Some(click_pos.y + 18),
                         );
-                    }
-                });
+                        if changed && !text.is_empty() {
+                            let json_text =
+                                serde_json::to_string(&text).unwrap_or_else(|_| "\"\"".into());
+                            let app_eval = app_clone.clone();
+                            let _ = app_clone.run_on_main_thread(move || {
+                                if let Some(win) =
+                                    app_eval.get_webview_window(window_mgr::WIN_TRANSLATION_POPUP)
+                                {
+                                    let _ = win.eval(&format!(
+                                        "window.__hintTranslate && window.__hintTranslate({json_text});"
+                                    ));
+                                }
+                            });
+                            let _ = app_clone.emit(
+                                "hint://instant-translate-text",
+                                serde_json::json!({ "text": text }),
+                            );
+                        } else {
+                            let app_eval = app_clone.clone();
+                            let _ = app_clone.run_on_main_thread(move || {
+                                if let Some(win) =
+                                    app_eval.get_webview_window(window_mgr::WIN_TRANSLATION_POPUP)
+                                {
+                                    let _ = win.eval(
+                                        "window.__hintTranslateNoSelection && window.__hintTranslateNoSelection();",
+                                    );
+                                }
+                            });
+                            let _ = app_clone.emit(
+                                "hint://instant-translate-text",
+                                serde_json::json!({ "text": "" }),
+                            );
+                        }
+                    });
+                }
                 let _ = app.emit(
                     "hint://shortcut-triggered",
                     ShortcutActionEvent {
