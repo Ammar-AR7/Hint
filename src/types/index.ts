@@ -102,6 +102,13 @@ export interface DictionaryEntry {
   isFavorite?: boolean;
 }
 
+export interface RecentLookupItem {
+  term: string;
+  preview: string;
+  lang: 'ar' | 'en';
+  ts: number;
+}
+
 export interface AcronymMeaning {
   domain: string;
   domainAr: string;

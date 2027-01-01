@@ -5,26 +5,35 @@ import {
   BookMarked,
   Compass,
   Keyboard,
+  Moon,
   Palette,
   Plus,
   RotateCcw,
   Sparkles,
+  Sun,
   Trash2,
 } from 'lucide-react';
-import { Badge, Button, Card, EmptyState, Input, Switch, cn } from '@/shared/ui';
+import { Badge, Button, Card, ColorPickerPopover, EmptyState, Input, Switch, cn } from '@/shared/ui';
 import { useAppStore } from '@/store/useAppStore';
 import { getTranslations } from '@/core/i18n';
 import {
+  THEME_PRESETS,
+  getPaletteContrastReport,
+  normalizeHex6,
+  type CustomColorPalette,
+} from '@/core/theme/palette';
+import {
+  deleteGlossaryBackend,
   getTypingDiagnostics,
   isTauriRuntime,
   listKeybindings,
   saveKeybinding,
   saveKeybindingDetailed,
-  syncAppRules,
+  setAppSetting,
   syncGlossary,
+  upsertAppRuleBackend,
 } from '@/hooks/useHintIpc';
 import type {
-  AccentColor,
   AppRuleMode,
   ArabicFontFamily,
   CodeAwareMode,
@@ -35,10 +44,24 @@ import type {
 
 type SettingsTab = 'general' | 'shortcuts' | 'typing' | 'glossary';
 
-const ACCENTS: Array<{ id: AccentColor; color: string; labelAr: string; labelEn: string }> = [
-  { id: 'morning-blue', color: '#2B4C6F', labelAr: 'أزرق الصباح العميق (الافتراضي)', labelEn: 'Deep Morning Blue' },
-  { id: 'offline-teal', color: '#3B8070', labelAr: 'تيل العمل أوفلاين', labelEn: 'Calm Offline Teal' },
-  { id: 'hint-amber', color: '#D99B52', labelAr: 'كهرمان التلميح الدافئ', labelEn: 'Warm Hint Amber' },
+const PALETTE_FIELDS: Array<{
+  key: keyof CustomColorPalette;
+  cssVar:
+    | '--bg-canvas'
+    | '--bg-surface'
+    | '--border-subtle'
+    | '--text-primary'
+    | '--text-muted'
+    | '--brand-primary';
+  labelAr: string;
+  labelEn: string;
+}> = [
+  { key: 'canvasBg', cssVar: '--bg-canvas', labelAr: 'خلفية التطبيق', labelEn: 'App Background' },
+  { key: 'cardBg', cssVar: '--bg-surface', labelAr: 'خلفية البطاقات', labelEn: 'Card Surface' },
+  { key: 'cardBorder', cssVar: '--border-subtle', labelAr: 'حدود البطاقات', labelEn: 'Card Borders' },
+  { key: 'titleColor', cssVar: '--text-primary', labelAr: 'العناوين والنص الرئيسي', labelEn: 'Headings & Text' },
+  { key: 'mutedColor', cssVar: '--text-muted', labelAr: 'النص الثانوي', labelEn: 'Muted Text' },
+  { key: 'primaryAccent', cssVar: '--brand-primary', labelAr: 'اللون الرئيسي', labelEn: 'Primary Accent' },
 ];
 
 const ARABIC_FONTS: Array<{ id: ArabicFontFamily; label: string }> = [
@@ -68,6 +91,9 @@ export const SettingsView: React.FC = () => {
     fontSize,
     arabicFont,
     englishFont,
+    lightPalette,
+    darkPalette,
+    swatches,
     autostart,
     keybindings,
     typing,
@@ -75,7 +101,9 @@ export const SettingsView: React.FC = () => {
     glossary,
     setLanguage,
     setTheme,
-    setAccentColor,
+    setPaletteElement,
+    applyThemePreset,
+    resetPalette,
     setFontSize,
     setArabicFont,
     setEnglishFont,
@@ -95,6 +123,18 @@ export const SettingsView: React.FC = () => {
   const [tab, setTab] = useState<SettingsTab>('general');
   const [capturingAction, setCapturingAction] = useState<ShortcutAction | null>(null);
   const [diagnostics, setDiagnostics] = useState<TypingDiagnostics | null>(null);
+  const [editMode, setEditMode] = useState<'light' | 'dark'>(theme);
+  const activeEditPalette = editMode === 'dark' ? darkPalette : lightPalette;
+  const contrastReport = getPaletteContrastReport(activeEditPalette);
+  const [hexDraft, setHexDraft] = useState(activeEditPalette.primaryAccent);
+
+  useEffect(() => {
+    setEditMode(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    setHexDraft(activeEditPalette.primaryAccent);
+  }, [activeEditPalette.primaryAccent]);
 
   useEffect(() => {
     listKeybindings().then((bindings) => {
@@ -241,14 +281,20 @@ export const SettingsView: React.FC = () => {
                 <Button
                   size="sm"
                   variant={language === 'ar' ? 'primary' : 'outline'}
-                  onClick={() => setLanguage('ar')}
+                  onClick={() => {
+                    setLanguage('ar');
+                    void setAppSetting('locale', 'ar');
+                  }}
                 >
                   العربية (RTL)
                 </Button>
                 <Button
                   size="sm"
                   variant={language === 'en' ? 'primary' : 'outline'}
-                  onClick={() => setLanguage('en')}
+                  onClick={() => {
+                    setLanguage('en');
+                    void setAppSetting('locale', 'en');
+                  }}
                 >
                   English (LTR)
                 </Button>
@@ -280,50 +326,202 @@ export const SettingsView: React.FC = () => {
               </div>
             </div>
 
-            <div className="border-t border-[var(--surface-border)] pt-4 space-y-2.5">
-              <h3 className="text-sm font-bold">{t.settings.general.accentColor}</h3>
-              <div className="flex flex-wrap items-center gap-2">
-                {ACCENTS.map((a) => (
-                  <button
-                    key={a.id}
-                    type="button"
-                    onClick={() => setAccentColor(a.id)}
-                    className={cn(
-                      'inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all',
-                      accentColor === a.id
-                        ? 'border-[var(--primary-color)] ring-2 ring-[var(--primary-color)]/25'
-                        : 'border-[var(--surface-border)] hover:bg-slate-500/5'
-                    )}
+            {/* Independent Light & Dark Color Customization Studio (NetLock-inspired) */}
+            <div className="border-t border-[var(--border-subtle)] pt-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold">
+                    {language === 'ar'
+                      ? 'استوديو تخصيص الألوان (الوضع الفاتح والداكن)'
+                      : 'Color Customization Studio (Light & Dark)'}
+                  </h3>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    {language === 'ar'
+                      ? 'خصّص الخلفية، البطاقات، الحدود، العناوين، والنص الثانوي بشكل مستقل لكل وضع مع معاينة فورية.'
+                      : 'Customize background, cards, borders, headings, muted text, and accent independently for each mode.'}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge
+                    variant={
+                      contrastReport.grade === 'AAA' || contrastReport.grade === 'AA'
+                        ? 'success'
+                        : 'warning'
+                    }
                   >
-                    <span
-                      className="w-3.5 h-3.5 rounded-full"
-                      style={{ backgroundColor: a.color }}
-                    />
-                    <span>{language === 'ar' ? a.labelAr : a.labelEn}</span>
-                  </button>
-                ))}
-
-                {/* Custom Color Picker */}
-                <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[var(--surface-border)] text-xs font-semibold cursor-pointer hover:bg-slate-500/5">
-                  <input
-                    type="color"
-                    value={accentColor.startsWith('#') ? accentColor : '#2B4C6F'}
-                    onChange={(e) => setAccentColor(e.target.value)}
-                    className="w-4 h-4 rounded border-0 bg-transparent cursor-pointer p-0"
-                  />
-                  <span>{language === 'ar' ? 'لون مخصص' : 'Custom'}</span>
-                </label>
-
-                {accentColor !== 'morning-blue' && (
-                  <button
-                    type="button"
-                    onClick={() => setAccentColor('morning-blue')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs text-[var(--muted-text)] hover:text-[var(--text-primary)] hover:bg-slate-500/10"
+                    {language === 'ar' ? 'التباين' : 'Contrast'}: {contrastReport.grade} (
+                    {contrastReport.titleRatio}:1)
+                  </Badge>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      resetPalette(editMode);
+                      pushToast(
+                        language === 'ar'
+                          ? editMode === 'dark'
+                            ? 'تمت إعادة تعيين ألوان الوضع الداكن'
+                            : 'تمت إعادة تعيين ألوان الوضع الفاتح'
+                          : `Reset ${editMode} palette`,
+                        'info'
+                      );
+                    }}
                   >
                     <RotateCcw className="w-3 h-3" />
-                    <span>{language === 'ar' ? 'الافتراضي' : 'Reset'}</span>
-                  </button>
-                )}
+                    {language === 'ar' ? 'إعادة الوضع الحالي' : 'Reset mode'}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      resetPalette('both');
+                      pushToast(
+                        language === 'ar' ? 'تمت استعادة جميع الألوان الافتراضية' : 'Reset all colors',
+                        'info'
+                      );
+                    }}
+                  >
+                    {language === 'ar' ? 'إعادة الكل' : 'Reset all'}
+                  </Button>
+                </div>
+              </div>
+
+              {/* Mode Selector (Live Preview) */}
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl border border-[var(--border-subtle)] bg-slate-500/5 max-w-md">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditMode('light');
+                    setTheme('light');
+                  }}
+                  className={cn(
+                    'flex items-center justify-center gap-2 py-2 rounded-xl text-xs font-bold transition-all',
+                    editMode === 'light'
+                      ? 'bg-[var(--brand-primary)] text-[var(--color-primary-foreground)] shadow-sm'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  )}
+                >
+                  <Sun className="w-3.5 h-3.5" />
+                  <span>{language === 'ar' ? 'تخصيص الوضع الفاتح' : 'Customize Light Mode'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditMode('dark');
+                    setTheme('dark');
+                  }}
+                  className={cn(
+                    'flex items-center justify-center gap-2 py-2 rounded-xl text-xs font-bold transition-all',
+                    editMode === 'dark'
+                      ? 'bg-[var(--brand-primary)] text-[var(--color-primary-foreground)] shadow-sm'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  )}
+                >
+                  <Moon className="w-3.5 h-3.5" />
+                  <span>{language === 'ar' ? 'تخصيص الوضع الداكن' : 'Customize Dark Mode'}</span>
+                </button>
+              </div>
+
+              {/* 6 Theme Presets */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                {THEME_PRESETS.map((preset) => {
+                  const previewAccent = editMode === 'dark' ? preset.dark.primaryAccent : preset.light.primaryAccent;
+                  const active = accentColor === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => applyThemePreset(editMode, preset.id)}
+                      className={cn(
+                        'inline-flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold transition-all',
+                        active
+                          ? 'border-[var(--brand-primary)] bg-[var(--primary-soft)]'
+                          : 'border-[var(--border-subtle)] hover:bg-slate-500/5'
+                      )}
+                    >
+                      <span
+                        className="w-3.5 h-3.5 rounded-full shrink-0 border border-slate-400/30"
+                        style={{ backgroundColor: previewAccent }}
+                      />
+                      <span className="truncate">
+                        {language === 'ar' ? preset.nameAr : preset.nameEn}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* All 6 Independent Color Pickers */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                {PALETTE_FIELDS.map((field) => {
+                  const currentHex = activeEditPalette[field.key];
+                  return (
+                    <div
+                      key={`${editMode}-${field.key}`}
+                      className="flex flex-col items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-slate-500/5 p-3 text-center"
+                    >
+                      <ColorPickerPopover
+                        color={currentHex}
+                        cssVarPreview={field.cssVar}
+                        swatches={swatches}
+                        label={language === 'ar' ? field.labelAr : field.labelEn}
+                        onChangeComplete={(hex) => {
+                          setPaletteElement(editMode, field.key, hex);
+                          pushToast(
+                            `${language === 'ar' ? field.labelAr : field.labelEn}: ${hex}`,
+                            'success'
+                          );
+                        }}
+                      />
+                      <span className="text-[11px] font-bold leading-tight">
+                        {language === 'ar' ? field.labelAr : field.labelEn}
+                      </span>
+                      <span dir="ltr" className="text-[10px] font-mono text-[var(--text-muted)] uppercase">
+                        {currentHex}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Quick Accent Hex Input & Swatches */}
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-[var(--text-muted)]">
+                    {language === 'ar' ? 'كود اللون الرئيسي:' : 'Primary Hex:'}
+                  </span>
+                  <input
+                    dir="ltr"
+                    value={hexDraft}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setHexDraft(val);
+                      const norm = normalizeHex6(val);
+                      if (norm) setPaletteElement(editMode, 'primaryAccent', norm);
+                    }}
+                    maxLength={7}
+                    className="w-24 h-8 rounded-lg border border-[var(--border-subtle)] bg-transparent px-2 text-xs font-mono uppercase focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/40"
+                    placeholder="#2B4C6F"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {swatches.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      title={hex}
+                      onClick={() => setPaletteElement(editMode, 'primaryAccent', hex)}
+                      className={cn(
+                        'w-5 h-5 rounded-full border transition-transform hover:scale-110',
+                        hex.toUpperCase() === activeEditPalette.primaryAccent.toUpperCase()
+                          ? 'ring-2 ring-[var(--brand-primary)] border-white'
+                          : 'border-slate-400/30'
+                      )}
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -488,7 +686,10 @@ export const SettingsView: React.FC = () => {
             <div className="border-t border-[var(--surface-border,#E5E0D5)] pt-4">
               <Switch
                 checked={autostart}
-                onChange={setAutostart}
+                onChange={(checked) => {
+                  setAutostart(checked);
+                  void setAppSetting('autostart', checked ? 'true' : 'false');
+                }}
                 label={t.settings.general.autostart}
                 description={t.settings.general.autostartDesc}
                 className="w-full"
@@ -608,7 +809,10 @@ export const SettingsView: React.FC = () => {
           <Card className="p-5 space-y-5">
             <Switch
               checked={typing.enabled}
-              onChange={(checked) => updateTyping({ enabled: checked })}
+              onChange={(checked) => {
+                updateTyping({ enabled: checked });
+                void setAppSetting('typing_enabled', checked ? 'true' : 'false');
+              }}
               label={t.settings.typing.enableTitle}
               description={t.settings.typing.enableDesc}
               className="w-full"
@@ -617,7 +821,10 @@ export const SettingsView: React.FC = () => {
             <div className="border-t border-[var(--surface-border,#E5E0D5)] pt-4">
               <Switch
                 checked={typing.wordSegmentation}
-                onChange={(checked) => updateTyping({ wordSegmentation: checked })}
+                onChange={(checked) => {
+                  updateTyping({ wordSegmentation: checked });
+                  void setAppSetting('word_segmentation', checked ? 'true' : 'false');
+                }}
                 label={t.settings.typing.segmentationTitle}
                 description={t.settings.typing.segmentationDesc}
                 className="w-full"
@@ -644,7 +851,10 @@ export const SettingsView: React.FC = () => {
                   <button
                     key={mode}
                     type="button"
-                    onClick={() => updateTyping({ codeAwareMode: mode })}
+                    onClick={() => {
+                      updateTyping({ codeAwareMode: mode });
+                      void setAppSetting('code_aware_mode', mode);
+                    }}
                     className={cn(
                       'p-3.5 rounded-xl border text-start space-y-1 transition-all',
                       typing.codeAwareMode === mode
@@ -789,7 +999,7 @@ export const SettingsView: React.FC = () => {
                               type="button"
                               onClick={() => {
                                 updateAppRuleMode(rule.id, mode);
-                                syncAppRules(useAppStore.getState().appRules);
+                                void upsertAppRuleBackend({ ...rule, mode });
                               }}
                               className={cn(
                                 'px-2.5 py-1 text-[11px] font-semibold transition-colors',
@@ -908,7 +1118,7 @@ export const SettingsView: React.FC = () => {
                     variant="ghost"
                     onClick={() => {
                       deleteGlossaryEntry(entry.id);
-                      syncGlossary(useAppStore.getState().glossary);
+                      void deleteGlossaryBackend(entry.id);
                     }}
                     className="hover:text-rose-500"
                   >

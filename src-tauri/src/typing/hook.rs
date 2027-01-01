@@ -36,6 +36,9 @@ struct DiagnosticsMeta {
 struct TypingRuntime {
     prefix: String,
     suggestions: Vec<String>,
+    selected_index: usize,
+    last_segmented: bool,
+    last_code_detected: bool,
     last_hwnd: isize,
     last_proc: Option<String>,
     last_proc_check: Option<std::time::Instant>,
@@ -75,6 +78,8 @@ enum HookEvent {
         x: i32,
         y: i32,
     },
+    MoveSelection(i32),
+    AcceptIndex(usize),
     AcceptActive,
 }
 
@@ -192,6 +197,7 @@ pub fn hide_suggestions(app: &AppHandle) {
     if let Ok(mut rt) = runtime().lock() {
         rt.prefix.clear();
         rt.suggestions.clear();
+        rt.selected_index = 0;
         rt.last_activity = None;
     }
     hide_bar_window_guarded(app, hide_gen);
@@ -204,7 +210,11 @@ pub fn accept_suggestion(app: &AppHandle, chosen_text: Option<&str>) {
         };
         let selected = match chosen_text {
             Some(t) if !t.trim().is_empty() => t.trim().to_string(),
-            _ => match rt.suggestions.first() {
+            _ => match rt
+                .suggestions
+                .get(rt.selected_index)
+                .or_else(|| rt.suggestions.first())
+            {
                 Some(t) => t.clone(),
                 None => return,
             },
@@ -213,6 +223,7 @@ pub fn accept_suggestion(app: &AppHandle, chosen_text: Option<&str>) {
         let hwnd = LAST_TARGET_HWND.load(Ordering::SeqCst);
         rt.prefix.clear();
         rt.suggestions.clear();
+        rt.selected_index = 0;
         rt.last_activity = None;
         (plen, selected, hwnd)
     };
@@ -330,9 +341,9 @@ mod win_hook {
     use windows::Win32::Graphics::Gdi::ClientToScreen;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VK_BACK, VK_CAPITAL,
-        VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LSHIFT, VK_LWIN,
-        VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE,
-        VK_TAB, VK_UP,
+        VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LMENU, VK_LSHIFT,
+        VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN,
+        VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetSystemMetrics,
@@ -429,18 +440,39 @@ mod win_hook {
                 let caps = key_toggled(VK_CAPITAL.0);
                 let win = key_down(VK_LWIN.0) || key_down(VK_RWIN.0);
 
-                // Fast Tab completion when suggestion bar is visible
-                if kb.vkCode == VK_TAB.0 as u32
-                    && !ctrl
-                    && !alt
-                    && !shift
-                    && !win
-                    && SUGGESTIONS_VISIBLE.load(Ordering::Relaxed)
-                {
-                    if let Some(tx) = EVENT_TX.get() {
-                        let _ = tx.send(HookEvent::AcceptActive);
+                // When suggestions bar is visible, support keyboard navigation & quick accept:
+                //   Alt+Right / Alt+Left -> cycle active suggestion
+                //   Alt+1..5             -> accept specific suggestion index immediately
+                //   Tab                  -> accept currently highlighted suggestion
+                if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) {
+                    if alt && !ctrl && !win {
+                        if kb.vkCode == VK_RIGHT.0 as u32 {
+                            if let Some(tx) = EVENT_TX.get() {
+                                let _ = tx.send(HookEvent::MoveSelection(1));
+                            }
+                            return LRESULT(1);
+                        }
+                        if kb.vkCode == VK_LEFT.0 as u32 {
+                            if let Some(tx) = EVENT_TX.get() {
+                                let _ = tx.send(HookEvent::MoveSelection(-1));
+                            }
+                            return LRESULT(1);
+                        }
+                        if (0x31..=0x35).contains(&kb.vkCode) {
+                            let idx = (kb.vkCode - 0x31) as usize;
+                            if let Some(tx) = EVENT_TX.get() {
+                                let _ = tx.send(HookEvent::AcceptIndex(idx));
+                            }
+                            return LRESULT(1);
+                        }
                     }
-                    return LRESULT(1);
+
+                    if kb.vkCode == VK_TAB.0 as u32 && !ctrl && !alt && !shift && !win {
+                        if let Some(tx) = EVENT_TX.get() {
+                            let _ = tx.send(HookEvent::AcceptActive);
+                        }
+                        return LRESULT(1);
+                    }
                 }
 
                 if let Some(tx) = EVENT_TX.get() {
@@ -628,6 +660,47 @@ mod win_hook {
                     accept_suggestion(app, None);
                     continue;
                 }
+                HookEvent::AcceptIndex(idx) => {
+                    let chosen = runtime()
+                        .lock()
+                        .ok()
+                        .and_then(|rt| rt.suggestions.get(idx).cloned());
+                    if let Some(text) = chosen {
+                        accept_suggestion(app, Some(&text));
+                    }
+                    continue;
+                }
+                HookEvent::MoveSelection(delta) => {
+                    let snapshot = {
+                        let Ok(mut rt) = runtime().lock() else {
+                            continue;
+                        };
+                        let len = rt.suggestions.len();
+                        if len == 0 {
+                            continue;
+                        }
+                        let cur = rt.selected_index as isize;
+                        let next = (cur + delta as isize).rem_euclid(len as isize) as usize;
+                        rt.selected_index = next;
+                        rt.last_activity = Some(std::time::Instant::now());
+                        (
+                            rt.prefix.clone(),
+                            rt.suggestions.clone(),
+                            next,
+                            rt.last_segmented,
+                            rt.last_code_detected,
+                        )
+                    };
+                    push_suggestions_selection_update(
+                        app,
+                        &snapshot.0,
+                        &snapshot.1,
+                        snapshot.2,
+                        snapshot.3,
+                        snapshot.4,
+                    );
+                    continue;
+                }
                 HookEvent::MouseClick { x, y } => {
                     // Ignore clicks inside the suggestion bar rect so pill clicks accept cleanly
                     if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) && is_point_in_suggestion_bar(x, y)
@@ -652,7 +725,21 @@ mod win_hook {
                     caps,
                     win,
                 } => {
-                    // Navigation, modifiers, or Escape/Enter/Space reset buffer
+                    // Ignore bare modifier presses (especially Alt so user can hold Alt+Arrow/1..5!)
+                    let is_bare_modifier = matches!(
+                        vk as u16,
+                        x if x == VK_MENU.0
+                            || x == VK_LMENU.0
+                            || x == VK_RMENU.0
+                            || x == VK_SHIFT.0
+                            || x == VK_LSHIFT.0
+                            || x == VK_RSHIFT.0
+                            || x == VK_CAPITAL.0
+                    );
+                    if is_bare_modifier {
+                        continue;
+                    }
+                    // Navigation, other modifiers, or Escape/Enter/Space reset buffer
                     if ctrl || alt || win {
                         if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) {
                             hide_suggestions(app);
@@ -781,6 +868,43 @@ mod win_hook {
         }
     }
 
+    fn push_suggestions_selection_update(
+        app: &AppHandle,
+        prefix: &str,
+        suggestions: &[String],
+        active_index: usize,
+        segmented: bool,
+        code_detected: bool,
+    ) {
+        if !SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) {
+            return;
+        }
+        let payload = serde_json::json!({
+            "input": prefix,
+            "suggestions": suggestions,
+            "active_index": active_index,
+            "segmented": segmented,
+            "code_detected": code_detected,
+        });
+        let json_str = payload
+            .to_string()
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+        let app_eval = app.clone();
+        let app_emit = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if !SUGGESTIONS_VISIBLE.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(win) = app_eval.get_webview_window(window_mgr::WIN_SUGGESTION_BAR) {
+                let _ = win.eval(&format!(
+                    "window.__hintSuggestions && window.__hintSuggestions({json_str});"
+                ));
+                let _ = app_emit.emit("hint://typing-suggestions", payload);
+            }
+        });
+    }
+
     fn update_suggestions_ui(
         app: &AppHandle,
         fg_hwnd: HWND,
@@ -822,6 +946,9 @@ mod win_hook {
 
         if let Ok(mut rt) = runtime().lock() {
             rt.suggestions = res.suggestions.clone();
+            rt.selected_index = 0;
+            rt.last_segmented = res.segmented.is_some();
+            rt.last_code_detected = res.code_detected;
             rt.last_activity = Some(std::time::Instant::now());
         }
         let show_gen = SUGGESTIONS_GEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -831,6 +958,7 @@ mod win_hook {
         let payload = serde_json::json!({
             "input": prefix,
             "suggestions": res.suggestions,
+            "active_index": 0,
             "segmented": res.segmented.is_some(),
             "code_detected": res.code_detected,
         });

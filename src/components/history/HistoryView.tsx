@@ -11,7 +11,12 @@ import {
 import { Badge, Button, Card, EmptyState, Input, Modal, cn } from '@/shared/ui';
 import { useAppStore } from '@/store/useAppStore';
 import { getTranslations } from '@/core/i18n';
-import { speakText } from '@/hooks/useHintIpc';
+import {
+  clearHistoryBackend,
+  deleteHistoryItemBackend,
+  speakText,
+  toggleHistoryFavoriteBackend,
+} from '@/hooks/useHintIpc';
 import type { HistorySource } from '@/types';
 
 type HistoryFilter = 'all' | 'favorites' | HistorySource;
@@ -197,7 +202,10 @@ export const HistoryView: React.FC = () => {
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => toggleHistoryFavorite(item.id)}
+                  onClick={() => {
+                    toggleHistoryFavorite(item.id);
+                    void toggleHistoryFavoriteBackend(item.id);
+                  }}
                   title={item.isFavorite ? t.common.unfavorite : t.common.favorite}
                 >
                   <Star
@@ -222,7 +230,10 @@ export const HistoryView: React.FC = () => {
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => deleteHistoryItem(item.id)}
+                  onClick={() => {
+                    deleteHistoryItem(item.id);
+                    void deleteHistoryItemBackend(item.id);
+                  }}
                   title={t.common.delete}
                   className="hover:text-rose-500"
                 >
@@ -250,6 +261,7 @@ export const HistoryView: React.FC = () => {
               variant="danger"
               onClick={() => {
                 clearHistory();
+                void clearHistoryBackend(false);
                 setConfirmClearOpen(false);
                 pushToast(t.history.clearHistory, 'info');
               }}

@@ -426,7 +426,7 @@ def regular_verb_forms(word: str, oewn_forms: list[str]) -> str:
 
     # 3rd-person singular present (-s / -es / -ies)
     if not has_3s:
-        if w.endswith(("s", "sh", "ch", "x", "z", "o")) and w != "go":
+        if w.endswith(("s", "sh", "ch", "x", "z", "o")):
             s_form = f"{w}es"
         elif w.endswith("y") and len(w) > 2 and w[-2] not in VOWELS:
             s_form = f"{w[:-1]}ies"

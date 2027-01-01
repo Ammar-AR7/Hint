@@ -555,12 +555,12 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
                     if entry.phonetics.is_empty() && !best_ipa.is_empty() {
                         entry.phonetics = best_ipa.clone();
                     }
-                    if entry.inflections.is_empty() {
+                    if entry.inflections.is_empty() || !entry.inflections.contains(':') {
                         if let Some(slist) = sense_groups.get(&entry.pos) {
                             if let Some(infl) = slist.iter().find(|s| !s.2.is_empty()) {
                                 entry.inflections = infl.2.clone();
                             }
-                        } else if !fd_inflections.is_empty() {
+                        } else if !fd_inflections.is_empty() && entry.inflections.is_empty() {
                             entry.inflections = fd_inflections.clone();
                         }
                     }
@@ -699,7 +699,8 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
                     "SELECT word, pos, en_definition, example, ar_translation
                      FROM dict_compounds
                      WHERE head_token = ?1
-                     LIMIT 30",
+                     ORDER BY CASE WHEN length(trim(ar_translation)) > 0 THEN 0 ELSE 1 END ASC, length(word) ASC
+                     LIMIT 60",
                 ) {
                     if let Ok(rows) = c_stmt.query_map(params![q_norm], |r| {
                         Ok((
@@ -736,7 +737,8 @@ pub fn lookup(db: &Database, raw_query: &str, filter: &str) -> Result<Dictionary
                         "SELECT word, pos, en_definition, example, ar_translation
                          FROM dict_compounds
                          WHERE tail_token = ?1
-                         LIMIT 16",
+                         ORDER BY CASE WHEN length(trim(ar_translation)) > 0 THEN 0 ELSE 1 END ASC, length(word) ASC
+                         LIMIT 32",
                     ) {
                         if let Ok(rows) = t_stmt.query_map(params![q_norm], |r| {
                             Ok((

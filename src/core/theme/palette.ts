@@ -1,13 +1,5 @@
-export type SupportedTheme = 'dark' | 'light' | 'custom';
+export type SupportedTheme = 'light' | 'dark';
 export type SupportedLanguage = 'ar' | 'en';
-export type PrimaryColorPalette = 'indigo' | 'emerald' | 'violet' | 'rose' | 'sky' | 'amber' | (string & {});
-export type SupportedFontFamily =
-  | 'Cairo'
-  | 'Tajawal'
-  | 'Almarai'
-  | 'Inter'
-  | 'Roboto'
-  | 'Plus Jakarta Sans';
 
 export interface CustomColorPalette {
   canvasBg: string;
@@ -23,46 +15,47 @@ export interface ThemePreset {
   nameAr: string;
   nameEn: string;
   accent: string;
-  dark: CustomColorPalette;
   light: CustomColorPalette;
+  dark: CustomColorPalette;
 }
 
-export const DEFAULT_DARK_PALETTE: CustomColorPalette = {
-  canvasBg: '#05101A',
-  cardBg: '#0A1C2E',
-  cardBorder: '#123452',
-  titleColor: '#F0F9FF',
-  mutedColor: '#94A3B8',
-  primaryAccent: '#0EA5E9',
+// Hint Official Default Palettes (Warm Morning Paper & Calm Evening Desk)
+export const DEFAULT_LIGHT_PALETTE: CustomColorPalette = {
+  canvasBg: '#F6F4EF',
+  cardBg: '#FFFFFF',
+  cardBorder: '#E5E0D5',
+  titleColor: '#1F2933',
+  mutedColor: '#52606D',
+  primaryAccent: '#2B4C6F',
 };
 
-export const DEFAULT_LIGHT_PALETTE: CustomColorPalette = {
-  canvasBg: '#EDF6FC',
-  cardBg: '#FBFCFE',
-  cardBorder: '#CEE5F6',
-  titleColor: '#0F172A',
-  mutedColor: '#475569',
-  primaryAccent: '#0EA5E9',
+export const DEFAULT_DARK_PALETTE: CustomColorPalette = {
+  canvasBg: '#161B22',
+  cardBg: '#1F2630',
+  cardBorder: '#2D3643',
+  titleColor: '#ECE8E1',
+  mutedColor: '#9AA5B1',
+  primaryAccent: '#5B88B8',
 };
 
 export const DEFAULT_SWATCHES: string[] = [
+  '#2B4C6F',
+  '#5B88B8',
+  '#3B8070',
+  '#4EA390',
+  '#D99B52',
+  '#E2AC69',
+  '#4F46E5',
   '#0EA5E9',
-  '#6366F1',
-  '#10B981',
-  '#8B5CF6',
-  '#F43F5E',
-  '#F59E0B',
-  '#3B82F6',
-  '#14B8A6',
-  '#EF4444',
-  '#EC4899',
-  '#0F172A',
+  '#2D6A4F',
+  '#9D5C63',
   '#64748B',
+  '#1F2933',
 ];
 
 export function parseHexRgb(
   hex: string,
-  fallback = { r: 14, g: 165, b: 233 }
+  fallback = { r: 43, g: 76, b: 111 }
 ): { r: number; g: number; b: number } {
   if (!hex || typeof hex !== 'string') return fallback;
   const clean = hex.replace('#', '').trim();
@@ -181,184 +174,22 @@ export function deriveHoverAccent(hex: string, dark: boolean): string {
   return hslToHex(h, s, nextL);
 }
 
-export function getAccessibleTextOnBg(bgHex: string): '#FFFFFF' | '#0F172A' {
+export function getAccessibleTextOnBg(bgHex: string): '#FFFFFF' | '#1F2933' {
   const contrastWhite = getContrastRatio(bgHex, '#FFFFFF');
-  const contrastDark = getContrastRatio(bgHex, '#0F172A');
-  return contrastWhite >= contrastDark * 0.82 ? '#FFFFFF' : '#0F172A';
+  const contrastDark = getContrastRatio(bgHex, '#1F2933');
+  return contrastWhite >= contrastDark * 0.85 ? '#FFFFFF' : '#1F2933';
 }
 
-export function ensureContrastColor(
-  fgHex: string,
-  bgHex: string,
-  minRatio: number,
-  secondaryBgHex?: string
-): string {
-  const passesBoth = (candidate: string) => {
-    const r1 = getContrastRatio(candidate, bgHex);
-    const r2 = secondaryBgHex ? getContrastRatio(candidate, secondaryBgHex) : r1;
-    return r1 >= minRatio && r2 >= Math.max(2.2, minRatio - 0.6);
-  };
-
-  if (passesBoth(fgHex)) return fgHex.toUpperCase();
-
-  const fgRgb = parseHexRgb(fgHex);
-  const bgRgb = parseHexRgb(bgHex);
-  const fgHsl = getHsl(fgRgb.r, fgRgb.g, fgRgb.b);
-  const bgHsl = getHsl(bgRgb.r, bgRgb.g, bgRgb.b);
-  const isBgDark = calculateLuminance(bgHex) < 0.5;
-
-  const targetH = fgHsl.s > 0.06 ? fgHsl.h : bgHsl.h;
-  const targetS =
-    fgHsl.s > 0.06 ? Math.min(0.85, Math.max(0.18, fgHsl.s)) : Math.min(0.25, bgHsl.s * 0.5);
-
-  if (isBgDark) {
-    for (let l = Math.max(fgHsl.l, 0.52); l <= 0.97; l += 0.025) {
-      const candidate = hslToHex(targetH, l > 0.88 ? Math.min(0.35, targetS * 0.45) : targetS, l);
-      if (passesBoth(candidate)) return candidate;
-    }
-    return '#F8FAFC';
-  }
-  for (let l = Math.min(fgHsl.l, 0.48); l >= 0.06; l -= 0.025) {
-    const candidate = hslToHex(targetH, l < 0.16 ? Math.min(0.45, targetS * 0.6) : targetS, l);
-    if (passesBoth(candidate)) return candidate;
-  }
-  return '#0F172A';
-}
-
-export function ensureSmartPaletteContrast(
-  palette: CustomColorPalette,
-  changedElement?: keyof CustomColorPalette | 'preserve'
-): CustomColorPalette {
-  const next: CustomColorPalette = { ...palette };
-  const preserveExactUserColors = changedElement !== undefined;
-
-  if (!preserveExactUserColors) {
-    const canvasRgb = parseHexRgb(next.canvasBg, { r: 9, g: 13, b: 22 });
-    const canvasHsl = getHsl(canvasRgb.r, canvasRgb.g, canvasRgb.b);
-    const canvasLum = calculateLuminance(next.canvasBg);
-    const isCanvasDark = canvasLum < 0.5;
-
-    const cardLumInitial = calculateLuminance(next.cardBg);
-    const isCardDarkInitial = cardLumInitial < 0.5;
-
-    const polarityMismatch =
-      isCanvasDark !== isCardDarkInitial && Math.abs(canvasLum - cardLumInitial) > 0.38;
-    const tooClose =
-      Math.abs(canvasLum - cardLumInitial) < 0.022 &&
-      getContrastRatio(next.canvasBg, next.cardBg) < 1.07;
-    if (polarityMismatch || tooClose) {
-      if (isCanvasDark) {
-        const targetCardL =
-          canvasHsl.l < 0.08 ? canvasHsl.l + 0.045 : Math.min(0.24, canvasHsl.l + 0.05);
-        next.cardBg = hslToHex(
-          canvasHsl.h,
-          Math.min(0.48, Math.max(0.15, canvasHsl.s)),
-          targetCardL
-        );
-      } else {
-        const targetCardL =
-          canvasHsl.l > 0.96 ? canvasHsl.l - 0.04 : Math.min(0.995, canvasHsl.l + 0.035);
-        next.cardBg = hslToHex(canvasHsl.h, Math.min(0.25, canvasHsl.s * 0.45), targetCardL);
-      }
-    }
-
-    const cardRgb = parseHexRgb(next.cardBg);
-    const cardHsl = getHsl(cardRgb.r, cardRgb.g, cardRgb.b);
-    const isSurfaceDark = calculateLuminance(next.cardBg) < 0.5;
-
-    const borderLum = calculateLuminance(next.cardBorder);
-    const borderContrastWithCard = getContrastRatio(next.cardBorder, next.cardBg);
-    const isBorderInvalidPolarity =
-      (!isSurfaceDark && borderLum < 0.45) || (isSurfaceDark && borderLum > 0.72);
-    const isBorderInvisible = borderContrastWithCard < 1.12;
-
-    if (isBorderInvalidPolarity || isBorderInvisible) {
-      if (isSurfaceDark) {
-        const borderL = Math.min(0.34, Math.max(0.15, cardHsl.l + 0.075));
-        next.cardBorder = hslToHex(
-          cardHsl.h,
-          Math.min(0.52, Math.max(0.2, cardHsl.s * 1.1)),
-          borderL
-        );
-      } else {
-        const borderL = Math.max(0.76, Math.min(0.9, cardHsl.l - 0.1));
-        next.cardBorder = hslToHex(
-          cardHsl.h,
-          Math.min(0.42, Math.max(0.16, cardHsl.s * 1.15)),
-          borderL
-        );
-      }
-    }
-  }
-
-  // Always preserve exact user-chosen primaryAccent, canvasBg, cardBg, and cardBorder when changedElement is set;
-  // only calibrate foreground text colors so headings and labels stay readable.
-  next.titleColor = ensureContrastColor(next.titleColor, next.cardBg, 4.5, next.canvasBg);
-  next.mutedColor = ensureContrastColor(next.mutedColor, next.cardBg, 3.2, next.canvasBg);
-
-  return next;
-}
-
-export function createTintedPalette(
-  accent: string
-): { light: CustomColorPalette; dark: CustomColorPalette } {
-  const clean = accent?.trim() || '0EA5E9';
-  const normalizedAccent = (clean.startsWith('#') ? clean : `#${clean}`).toUpperCase();
-  const { r, g, b } = parseHexRgb(normalizedAccent);
-  const { h, s } = getHsl(r, g, b);
-
-  const darkCanvasBg = hslToHex(h, Math.min(0.4, Math.max(0.22, s * 0.45)), 0.055);
-  const darkCardBg = hslToHex(h, Math.min(0.42, Math.max(0.24, s * 0.48)), 0.095);
-  const darkCardBorder = hslToHex(h, Math.min(0.5, Math.max(0.3, s * 0.55)), 0.165);
-  const darkTitleColor = hslToHex(h, Math.min(0.2, s * 0.15), 0.96);
-  const darkMutedColor = hslToHex(h, Math.min(0.45, Math.max(0.2, s * 0.38)), 0.72);
-
-  const lightCanvasBg = hslToHex(h, Math.min(0.36, Math.max(0.18, s * 0.32)), 0.955);
-  const lightCardBg = hslToHex(h, Math.min(0.15, s * 0.12), 0.99);
-  const lightCardBorder = hslToHex(h, Math.min(0.42, Math.max(0.22, s * 0.42)), 0.87);
-  const lightTitleColor = hslToHex(h, Math.min(0.35, Math.max(0.15, s * 0.3)), 0.1);
-  const lightMutedColor = hslToHex(h, Math.min(0.32, Math.max(0.16, s * 0.35)), 0.34);
-
-  return {
-    light: ensureSmartPaletteContrast(
-      {
-        canvasBg: lightCanvasBg,
-        cardBg: lightCardBg,
-        cardBorder: lightCardBorder,
-        titleColor: lightTitleColor,
-        mutedColor: lightMutedColor,
-        primaryAccent: normalizedAccent,
-      },
-      'preserve'
-    ),
-    dark: ensureSmartPaletteContrast(
-      {
-        canvasBg: darkCanvasBg,
-        cardBg: darkCardBg,
-        cardBorder: darkCardBorder,
-        titleColor: darkTitleColor,
-        mutedColor: darkMutedColor,
-        primaryAccent: normalizedAccent,
-      },
-      'preserve'
-    ),
-  };
-}
-
-export function isDarkTheme(theme: SupportedTheme, canvasBg?: string): boolean {
-  if (theme === 'dark') return true;
-  if (theme === 'light') return false;
-  if (theme === 'custom' && canvasBg) {
-    return calculateLuminance(canvasBg) < 0.5;
-  }
-  return true;
+export function hexToRgba(hex: string, alpha: number): string {
+  const { r, g, b } = parseHexRgb(hex);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 export function getPaletteContrastReport(palette: CustomColorPalette): {
   titleRatio: number;
   mutedRatio: number;
   accentRatio: number;
-  grade: 'AAA' | 'AA' | 'Auto-Calibrated';
+  grade: 'AAA' | 'AA' | 'Low';
 } {
   const titleRatio = Number(getContrastRatio(palette.titleColor, palette.cardBg).toFixed(1));
   const mutedRatio = Number(getContrastRatio(palette.mutedColor, palette.cardBg).toFixed(1));
@@ -368,156 +199,137 @@ export function getPaletteContrastReport(palette: CustomColorPalette): {
       ? 'AAA'
       : titleRatio >= 4.5
         ? 'AA'
-        : 'Auto-Calibrated';
+        : 'Low';
   return { titleRatio, mutedRatio, accentRatio, grade };
 }
 
 export const THEME_PRESETS: ThemePreset[] = [
   {
-    id: 'sky',
-    nameAr: 'السماء الزرقاء (الافتراضي)',
-    nameEn: 'Ocean Sky (Default)',
-    accent: '#0EA5E9',
-    dark: {
-      canvasBg: '#05101A',
-      cardBg: '#0A1C2E',
-      cardBorder: '#123452',
-      titleColor: '#F0F9FF',
-      mutedColor: '#94A3B8',
-      primaryAccent: '#0EA5E9',
-    },
+    id: 'morning-blue',
+    nameAr: 'أزرق الصباح (الافتراضي)',
+    nameEn: 'Morning Blue (Default)',
+    accent: '#2B4C6F',
+    light: { ...DEFAULT_LIGHT_PALETTE },
+    dark: { ...DEFAULT_DARK_PALETTE },
+  },
+  {
+    id: 'offline-teal',
+    nameAr: 'تيل العمل الهادئ',
+    nameEn: 'Offline Teal',
+    accent: '#3B8070',
     light: {
-      canvasBg: '#EDF6FC',
-      cardBg: '#FBFCFE',
-      cardBorder: '#CEE5F6',
-      titleColor: '#0F172A',
-      mutedColor: '#475569',
-      primaryAccent: '#0EA5E9',
+      canvasBg: '#F2F6F4',
+      cardBg: '#FFFFFF',
+      cardBorder: '#D8E4DF',
+      titleColor: '#1B2A26',
+      mutedColor: '#4B635C',
+      primaryAccent: '#3B8070',
+    },
+    dark: {
+      canvasBg: '#121C19',
+      cardBg: '#1A2723',
+      cardBorder: '#273A34',
+      titleColor: '#E6F0EC',
+      mutedColor: '#91ABA2',
+      primaryAccent: '#4EA390',
     },
   },
   {
-    id: 'indigo',
-    nameAr: 'إنديجو سايبر',
-    nameEn: 'Cyber Indigo',
-    accent: '#6366F1',
-    dark: {
-      canvasBg: '#090D16',
-      cardBg: '#111827',
-      cardBorder: '#1F2937',
-      titleColor: '#F8FAFC',
-      mutedColor: '#94A3B8',
-      primaryAccent: '#6366F1',
-    },
-    light: {
-      canvasBg: '#F2F4F9',
-      cardBg: '#FCFCFE',
-      cardBorder: '#E2E6F0',
-      titleColor: '#0F172A',
-      mutedColor: '#475569',
-      primaryAccent: '#6366F1',
-    },
-  },
-  {
-    id: 'emerald',
-    nameAr: 'غابة الزمرد',
-    nameEn: 'Emerald Forest',
-    accent: '#10B981',
-    dark: {
-      canvasBg: '#061410',
-      cardBg: '#0C201A',
-      cardBorder: '#14382E',
-      titleColor: '#ECFDF5',
-      mutedColor: '#6EE7B7',
-      primaryAccent: '#10B981',
-    },
-    light: {
-      canvasBg: '#EEF7F3',
-      cardBg: '#FCFDFC',
-      cardBorder: '#D2ECE0',
-      titleColor: '#0F172A',
-      mutedColor: '#475569',
-      primaryAccent: '#10B981',
-    },
-  },
-  {
-    id: 'violet',
-    nameAr: 'البنفسج الملكي',
-    nameEn: 'Royal Violet',
-    accent: '#8B5CF6',
-    dark: {
-      canvasBg: '#0E0918',
-      cardBg: '#171026',
-      cardBorder: '#2B1C47',
-      titleColor: '#F5F3FF',
-      mutedColor: '#C4B5FD',
-      primaryAccent: '#8B5CF6',
-    },
-    light: {
-      canvasBg: '#F5F1FC',
-      cardBg: '#FDFBFE',
-      cardBorder: '#E7DCF8',
-      titleColor: '#0F172A',
-      mutedColor: '#475569',
-      primaryAccent: '#8B5CF6',
-    },
-  },
-  {
-    id: 'rose',
-    nameAr: 'الوردي المخملي',
-    nameEn: 'Velvet Rose',
-    accent: '#F43F5E',
-    dark: {
-      canvasBg: '#14060A',
-      cardBg: '#210C14',
-      cardBorder: '#3C1524',
-      titleColor: '#FFF1F2',
-      mutedColor: '#FDA4AF',
-      primaryAccent: '#F43F5E',
-    },
-    light: {
-      canvasBg: '#FCF0F3',
-      cardBg: '#FCFAFB',
-      cardBorder: '#F9D6DF',
-      titleColor: '#0F172A',
-      mutedColor: '#475569',
-      primaryAccent: '#F43F5E',
-    },
-  },
-  {
-    id: 'amber',
-    nameAr: 'العنبر الدافئ',
+    id: 'hint-amber',
+    nameAr: 'كهرمان دافئ',
     nameEn: 'Warm Amber',
-    accent: '#F59E0B',
-    dark: {
-      canvasBg: '#120E08',
-      cardBg: '#1C160E',
-      cardBorder: '#332616',
-      titleColor: '#FFFBEB',
-      mutedColor: '#FCD34D',
-      primaryAccent: '#F59E0B',
-    },
+    accent: '#C48132',
     light: {
-      canvasBg: '#FAF5EA',
-      cardBg: '#FCFCFA',
-      cardBorder: '#F2E5C8',
-      titleColor: '#0F172A',
-      mutedColor: '#475569',
-      primaryAccent: '#D97706',
+      canvasBg: '#F9F4EC',
+      cardBg: '#FFFFFF',
+      cardBorder: '#EAE0CE',
+      titleColor: '#2B2118',
+      mutedColor: '#695848',
+      primaryAccent: '#C48132',
+    },
+    dark: {
+      canvasBg: '#1B1712',
+      cardBg: '#241F18',
+      cardBorder: '#372F24',
+      titleColor: '#F3ECE2',
+      mutedColor: '#B2A390',
+      primaryAccent: '#E2AC69',
+    },
+  },
+  {
+    id: 'slate-indigo',
+    nameAr: 'إنديجو هادئ',
+    nameEn: 'Calm Indigo',
+    accent: '#4F5D95',
+    light: {
+      canvasBg: '#F3F4F8',
+      cardBg: '#FFFFFF',
+      cardBorder: '#DFE2EE',
+      titleColor: '#1E2335',
+      mutedColor: '#555E7A',
+      primaryAccent: '#4F5D95',
+    },
+    dark: {
+      canvasBg: '#141722',
+      cardBg: '#1C2030',
+      cardBorder: '#2B3146',
+      titleColor: '#EAEDF5',
+      mutedColor: '#9AA3BC',
+      primaryAccent: '#7C8FD1',
+    },
+  },
+  {
+    id: 'forest-sage',
+    nameAr: 'أخضر حكيم',
+    nameEn: 'Forest Sage',
+    accent: '#4A6E57',
+    light: {
+      canvasBg: '#F4F6F2',
+      cardBg: '#FFFFFF',
+      cardBorder: '#DEE3D9',
+      titleColor: '#1F2A22',
+      mutedColor: '#536257',
+      primaryAccent: '#4A6E57',
+    },
+    dark: {
+      canvasBg: '#141B16',
+      cardBg: '#1C251F',
+      cardBorder: '#2B3830',
+      titleColor: '#E9EFEA',
+      mutedColor: '#98A89D',
+      primaryAccent: '#6FA382',
+    },
+  },
+  {
+    id: 'rose-paper',
+    nameAr: 'وردي ورقي',
+    nameEn: 'Rose Paper',
+    accent: '#8E4B57',
+    light: {
+      canvasBg: '#F8F2F3',
+      cardBg: '#FFFFFF',
+      cardBorder: '#E7DADF',
+      titleColor: '#2D1E22',
+      mutedColor: '#6B5259',
+      primaryAccent: '#8E4B57',
+    },
+    dark: {
+      canvasBg: '#1C1417',
+      cardBg: '#261C20',
+      cardBorder: '#3A2A30',
+      titleColor: '#F4EAED',
+      mutedColor: '#B59AA3',
+      primaryAccent: '#C97B89',
     },
   },
 ];
 
-export function resolvePresetOrTinted(
-  primaryColor: string,
-  accentHex: string,
-  dark: boolean
-): CustomColorPalette {
-  const match =
-    THEME_PRESETS.find((p) => p.id === primaryColor) ||
-    THEME_PRESETS.find((p) => p.accent.toLowerCase() === accentHex.toLowerCase());
-  if (match) {
-    return dark ? { ...match.dark } : { ...match.light };
-  }
-  const tinted = createTintedPalette(accentHex || '#0EA5E9');
-  return dark ? tinted.dark : tinted.light;
+export function normalizeHex6(hex: string): string | null {
+  const trimmed = hex.trim().toUpperCase();
+  const clean = trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+  return /^#[0-9A-F]{6}$/.test(clean) ? clean : null;
+}
+
+export function isDarkPalette(theme: SupportedTheme): boolean {
+  return theme === 'dark';
 }

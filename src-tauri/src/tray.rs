@@ -352,6 +352,7 @@ pub fn setup_tray(app: &tauri::App, tray_state: TrayRuntimeState) -> tauri::Resu
                     std::process::exit(0);
                 });
                 tauri::async_runtime::spawn_blocking(move || {
+                    crate::translator::llama_engine::shutdown();
                     shortcuts::shutdown();
                     state_clone.clear_app_handle();
                     let app_exit = app_handle.clone();

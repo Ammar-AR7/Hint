@@ -58,8 +58,12 @@ pub fn is_available() -> bool {
     find_llama_server().is_some() && find_pro_gguf().is_some()
 }
 
+fn llama_addr() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], LLAMA_PORT))
+}
+
 fn http_get_health() -> bool {
-    let addr: SocketAddr = format!("{LLAMA_HOST}:{LLAMA_PORT}").parse().unwrap();
+    let addr = llama_addr();
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else {
         return false;
     };
@@ -167,7 +171,7 @@ pub fn translate(text: &str, source_lang: &str, target_lang: &str) -> Result<Str
     });
     let body = serde_json::to_string(&payload).map_err(|e| format!("JSON serialize error: {e}"))?;
 
-    let addr: SocketAddr = format!("{LLAMA_HOST}:{LLAMA_PORT}").parse().unwrap();
+    let addr = llama_addr();
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
         .map_err(|e| format!("Failed connecting to llama-server: {e}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));

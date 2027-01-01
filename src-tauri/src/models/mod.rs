@@ -254,7 +254,7 @@ pub fn import_hintmodel(src_zip_path: &str) -> Result<ModelTierInfo, String> {
             .get("tier_id")
             .and_then(|x| x.as_str())
             .ok_or_else(|| "Missing tier_id in hintmodel.json".to_string())?;
-        if !matches!(id, "eco" | "balanced" | "pro") {
+        if !matches!(id, "mozilla" | "eco" | "balanced" | "pro") {
             return Err(format!("Unsupported tier_id in package: {id}"));
         }
         id.to_string()
@@ -295,7 +295,7 @@ pub fn import_hintmodel(src_zip_path: &str) -> Result<ModelTierInfo, String> {
 }
 
 pub fn delete_model(tier_id: &str) -> Result<(), String> {
-    if !matches!(tier_id, "eco" | "balanced" | "pro") {
+    if !matches!(tier_id, "mozilla" | "eco" | "balanced" | "pro") {
         return Err(format!("Cannot delete tier: {tier_id}"));
     }
     let dir = models_dir().join(tier_id);

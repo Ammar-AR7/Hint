@@ -168,6 +168,7 @@ impl Database {
                 seed_dictionary(conn)?;
             } else {
                 ensure_extra_greetings(conn)?;
+                ensure_labeled_inflections(conn)?;
             }
 
             let acr_count: i64 = conn
@@ -606,44 +607,44 @@ fn row_to_history(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryItem> {
 fn seed_dictionary(conn: &Connection) -> Result<(), String> {
     let entries: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
         // idle + collocations/related
-        ("idle", "/ˈaɪ.dəl/", "idler, idlest", "adj", "not active or in use; avoiding work or lazy", "خامل، عاطل، كسول، ساكن", "0"),
-        ("idle", "/ˈaɪ.dəl/", "idled, idling, idles", "v", "to spend time doing nothing; to run an engine slowly in neutral", "يتكاسل، يمضي الوقت بلا عمل، يعمل بسرعة منخفضة (للمحرك)", "0"),
-        ("idle", "/ˈaɪ.dəl/", "idles", "n", "the state of an engine or system running without doing useful work", "وضع الخمول، الدوران البطيء", "0"),
+        ("idle", "/ˈaɪ.dəl/", "comp:idler|sup:idlest", "adj", "not active or in use; avoiding work or lazy", "خامل، عاطل، كسول، ساكن", "0"),
+        ("idle", "/ˈaɪ.dəl/", "v2:idled|v3:idled|ing:idling|s3:idles", "v", "to spend time doing nothing; to run an engine slowly in neutral", "يتكاسل، يمضي الوقت بلا عمل، يعمل بسرعة منخفضة (للمحرك)", "0"),
+        ("idle", "/ˈaɪ.dəl/", "pl:idles", "n", "the state of an engine or system running without doing useful work", "وضع الخمول، الدوران البطيء", "0"),
         ("idle talk", "/ˈaɪ.dəl tɔːk/", "", "phrase", "unimportant conversation or gossip", "كلام فارغ، لغو، ثرثرة", "1"),
-        ("idle away", "/ˈaɪ.dəl əˈweɪ/", "idled away", "phrase", "to waste time doing nothing useful", "يضيع الوقت في الكسل", "1"),
-        ("idler", "/ˈaɪd.lər/", "idlers", "n", "a person who avoids work or wastes time", "متسكع، كسول، مضيع للوقت", "0"),
+        ("idle away", "/ˈaɪ.dəl əˈweɪ/", "v2:idled away|v3:idled away", "phrase", "to waste time doing nothing useful", "يضيع الوقت في الكسل", "1"),
+        ("idler", "/ˈaɪd.lər/", "pl:idlers", "n", "a person who avoids work or wastes time", "متسكع، كسول، مضيع للوقت", "0"),
         ("idly", "/ˈaɪd.li/", "", "adv", "in a lazy way or without a particular purpose", "بكسل، بخمول، بلا هدف", "0"),
         // run + collocations
-        ("run", "/rʌn/", "ran, run, running, runs", "v", "to move swiftly on foot; to execute a program; to operate or manage", "يجري، يركض، يشغّل (برنامجاً)، يدير", "0"),
-        ("run", "/rʌn/", "runs", "n", "an act of running; a continuous sequence or execution", "جري، تشغيل، شوط، سلسلة", "0"),
-        ("run out", "/rʌn aʊt/", "ran out", "phrase", "to use up a supply so that none is left", "ينفد، ينتهي", "1"),
-        ("run into", "/rʌn ˈɪn.tuː/", "ran into", "phrase", "to meet someone by chance; to encounter a problem", "يصادف، يواجه مشكلة", "1"),
+        ("run", "/rʌn/", "v2:ran|v3:run|ing:running|s3:runs", "v", "to move swiftly on foot; to execute a program; to operate or manage", "يجري، يركض، يشغّل (برنامجاً)، يدير", "0"),
+        ("run", "/rʌn/", "pl:runs", "n", "an act of running; a continuous sequence or execution", "جري، تشغيل، شوط، سلسلة", "0"),
+        ("run out", "/rʌn aʊt/", "v2:ran out|v3:run out", "phrase", "to use up a supply so that none is left", "ينفد، ينتهي", "1"),
+        ("run into", "/rʌn ˈɪn.tuː/", "v2:ran into|v3:run into", "phrase", "to meet someone by chance; to encounter a problem", "يصادف، يواجه مشكلة", "1"),
         // hint
-        ("hint", "/hɪnt/", "hints", "n", "a slight or indirect indication or suggestion", "تلميح، إشارة، نصيحة خفيفة", "0"),
-        ("hint", "/hɪnt/", "hinted, hinting, hints", "v", "to suggest or indicate something indirectly", "يلمّح، يشير بشكل غير مباشر", "0"),
-        ("take a hint", "/teɪk ə hɪnt/", "took a hint", "phrase", "to understand an indirect suggestion", "يفهم التلميح", "1"),
+        ("hint", "/hɪnt/", "pl:hints", "n", "a slight or indirect indication or suggestion", "تلميح، إشارة، نصيحة خفيفة", "0"),
+        ("hint", "/hɪnt/", "v2:hinted|v3:hinted|ing:hinting|s3:hints", "v", "to suggest or indicate something indirectly", "يلمّح، يشير بشكل غير مباشر", "0"),
+        ("take a hint", "/teɪk ə hɪnt/", "v2:took a hint|v3:taken a hint", "phrase", "to understand an indirect suggestion", "يفهم التلميح", "1"),
         // translate
-        ("translate", "/trænzˈleɪt/", "translated, translating, translates", "v", "to express the sense of words or text in another language", "يترجم، ينقل المعنى إلى لغة أخرى", "0"),
-        ("translation", "/trænzˈleɪ.ʃən/", "translations", "n", "the process of translating text or speech from one language to another", "ترجمة، نص مترجم", "0"),
-        ("translator", "/trænzˈleɪ.tər/", "translators", "n", "a person or program that translates from one language into another", "مترجم", "0"),
+        ("translate", "/trænzˈleɪt/", "v2:translated|v3:translated|ing:translating|s3:translates", "v", "to express the sense of words or text in another language", "يترجم، ينقل المعنى إلى لغة أخرى", "0"),
+        ("translation", "/trænzˈleɪ.ʃən/", "pl:translations", "n", "the process of translating text or speech from one language to another", "ترجمة، نص مترجم", "0"),
+        ("translator", "/trænzˈleɪ.tər/", "pl:translators", "n", "a person or program that translates from one language into another", "مترجم", "0"),
         // code + collocations
-        ("code", "/koʊd/", "codes", "n", "instructions written in a programming language; a system of symbols or rules", "شيفرة برمجية، كود، رمز، قانون", "0"),
-        ("code", "/koʊd/", "coded, coding, codes", "v", "to write computer programs; to convert into a code", "يبرمج، يكتب كوداً، يرمّز", "0"),
+        ("code", "/koʊd/", "pl:codes", "n", "instructions written in a programming language; a system of symbols or rules", "شيفرة برمجية، كود، رمز، قانون", "0"),
+        ("code", "/koʊd/", "v2:coded|v3:coded|ing:coding|s3:codes", "v", "to write computer programs; to convert into a code", "يبرمج، يكتب كوداً، يرمّز", "0"),
         ("source code", "/sɔːrs koʊd/", "", "phrase", "human-readable instructions written by a programmer", "الشيفرة المصدرية، الكود المصدري", "1"),
         ("code review", "/koʊd rɪˈvjuː/", "", "phrase", "systematic examination of computer source code", "مراجعة الكود البرمجي", "1"),
         // light / smart / fast / word / book
-        ("light", "/laɪt/", "lights", "n", "electromagnetic radiation visible to the eye; illumination", "ضوء، نور، مصباح", "0"),
-        ("light", "/laɪt/", "lighter, lightest", "adj", "not heavy; easy to use; pale in color", "خفيف، فاتح (للون)، سهل", "0"),
-        ("smart", "/smɑːrt/", "smarter, smartest", "adj", "intelligent, quick-witted; equipped with automated technology", "ذكي، متطور، أنيق", "0"),
-        ("fast", "/fæst/", "faster, fastest", "adj", "moving or capable of moving at high speed", "سريع، خاطف", "0"),
-        ("fast", "/fæst/", "fasted, fasting", "v", "to abstain from food or drink", "يصوم", "0"),
-        ("word", "/wɜːrd/", "words", "n", "a single distinct meaningful element of speech or writing", "كلمة، لفظ، وعد", "0"),
-        ("book", "/bʊk/", "books", "n", "a written or printed work consisting of pages", "كتاب، مؤلَّف", "0"),
-        ("book", "/bʊk/", "booked, booking", "v", "to reserve a ticket, room, or seat", "يحجز", "0"),
-        ("play", "/pleɪ/", "played, playing, plays", "v", "to engage in activity for enjoyment; to perform on an instrument", "يلعب، يشغّل (مقطعاً)، يعزف", "0"),
-        ("play", "/pleɪ/", "plays", "n", "a dramatic work performed on stage; recreational activity", "مسرحية، لعب", "0"),
-        ("set", "/set/", "sets, setting", "v", "to put or place in a specified position; to configure", "يضبط، يعيّن، يضع، يهيّئ", "0"),
-        ("set", "/set/", "sets", "n", "a collection of related items; a mathematical collection", "مجموعة، طقم", "0"),
+        ("light", "/laɪt/", "pl:lights", "n", "electromagnetic radiation visible to the eye; illumination", "ضوء، نور، مصباح", "0"),
+        ("light", "/laɪt/", "comp:lighter|sup:lightest", "adj", "not heavy; easy to use; pale in color", "خفيف، فاتح (للون)، سهل", "0"),
+        ("smart", "/smɑːrt/", "comp:smarter|sup:smartest", "adj", "intelligent, quick-witted; equipped with automated technology", "ذكي، متطور، أنيق", "0"),
+        ("fast", "/fæst/", "comp:faster|sup:fastest", "adj", "moving or capable of moving at high speed", "سريع، خاطف", "0"),
+        ("fast", "/fæst/", "v2:fasted|v3:fasted|ing:fasting|s3:fasts", "v", "to abstain from food or drink", "يصوم", "0"),
+        ("word", "/wɜːrd/", "pl:words", "n", "a single distinct meaningful element of speech or writing", "كلمة، لفظ، وعد", "0"),
+        ("book", "/bʊk/", "pl:books", "n", "a written or printed work consisting of pages", "كتاب، مؤلَّف", "0"),
+        ("book", "/bʊk/", "v2:booked|v3:booked|ing:booking|s3:books", "v", "to reserve a ticket, room, or seat", "يحجز", "0"),
+        ("play", "/pleɪ/", "v2:played|v3:played|ing:playing|s3:plays", "v", "to engage in activity for enjoyment; to perform on an instrument", "يلعب، يشغّل (مقطعاً)، يعزف", "0"),
+        ("play", "/pleɪ/", "pl:plays", "n", "a dramatic work performed on stage; recreational activity", "مسرحية، لعب", "0"),
+        ("set", "/set/", "v2:set|v3:set|ing:setting|s3:sets", "v", "to put or place in a specified position; to configure", "يضبط، يعيّن، يضع، يهيّئ", "0"),
+        ("set", "/set/", "pl:sets", "n", "a collection of related items; a mathematical collection", "مجموعة، طقم", "0"),
         // Arabic entries for bidirectional lookup
         ("مرحبا", "", "ترحيب", "interj", "a greeting used to welcome someone", "hello, welcome, hi", "0"),
         ("هلا", "", "أهلاً، يا هلا", "interj", "an informal Arabic greeting", "hi, hello, welcome", "0"),
@@ -695,6 +696,43 @@ fn ensure_extra_greetings(conn: &Connection) -> Result<(), String> {
             )
             .map_err(|e| format!("Failed inserting extra dictionary greeting: {e}"))?;
         }
+    }
+    Ok(())
+}
+
+fn ensure_labeled_inflections(conn: &Connection) -> Result<(), String> {
+    let updates: &[(&str, &str, &str)] = &[
+        ("idle", "adj", "comp:idler|sup:idlest"),
+        ("idle", "v", "v2:idled|v3:idled|ing:idling|s3:idles"),
+        ("idle", "n", "pl:idles"),
+        ("idler", "n", "pl:idlers"),
+        ("run", "v", "v2:ran|v3:run|ing:running|s3:runs"),
+        ("run", "n", "pl:runs"),
+        ("hint", "n", "pl:hints"),
+        ("hint", "v", "v2:hinted|v3:hinted|ing:hinting|s3:hints"),
+        ("translate", "v", "v2:translated|v3:translated|ing:translating|s3:translates"),
+        ("translation", "n", "pl:translations"),
+        ("translator", "n", "pl:translators"),
+        ("code", "n", "pl:codes"),
+        ("code", "v", "v2:coded|v3:coded|ing:coding|s3:codes"),
+        ("light", "n", "pl:lights"),
+        ("light", "adj", "comp:lighter|sup:lightest"),
+        ("smart", "adj", "comp:smarter|sup:smartest"),
+        ("fast", "adj", "comp:faster|sup:fastest"),
+        ("fast", "v", "v2:fasted|v3:fasted|ing:fasting|s3:fasts"),
+        ("word", "n", "pl:words"),
+        ("book", "n", "pl:books"),
+        ("book", "v", "v2:booked|v3:booked|ing:booking|s3:books"),
+        ("play", "v", "v2:played|v3:played|ing:playing|s3:plays"),
+        ("play", "n", "pl:plays"),
+        ("set", "v", "v2:set|v3:set|ing:setting|s3:sets"),
+        ("set", "n", "pl:sets"),
+    ];
+    for (word, pos, labeled) in updates {
+        let _ = conn.execute(
+            "UPDATE dictionary_fts SET inflections = ?3 WHERE word = ?1 AND pos = ?2",
+            params![word, pos, labeled],
+        );
     }
     Ok(())
 }

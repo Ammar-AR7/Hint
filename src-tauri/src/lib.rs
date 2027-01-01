@@ -12,6 +12,9 @@ pub mod tts;
 pub mod typing;
 pub mod window_mgr;
 
+#[cfg(test)]
+mod stress_tests;
+
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::{Manager, WindowEvent};

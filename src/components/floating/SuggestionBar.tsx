@@ -11,6 +11,7 @@ import type { SuggestionItem } from '@/types';
 interface LiveSuggestionsPayload {
   input: string;
   suggestions: string[];
+  active_index?: number;
   segmented?: boolean;
   code_detected?: boolean;
 }
@@ -23,7 +24,8 @@ export const SuggestionBar: React.FC = () => {
   const [activeIndex, setActiveIndex] = useState(0);
 
   const applyPayload = (payload: LiveSuggestionsPayload) => {
-    const next: SuggestionItem[] = (payload.suggestions ?? []).slice(0, 5).map((text, idx) => ({
+    const rawList = (payload.suggestions ?? []).slice(0, 5);
+    const next: SuggestionItem[] = rawList.map((text, idx) => ({
       index: idx + 1,
       text,
       kind: payload.segmented
@@ -33,7 +35,11 @@ export const SuggestionBar: React.FC = () => {
         : 'completion',
     }));
     setItems(next);
-    setActiveIndex(0);
+    const idx =
+      typeof payload.active_index === 'number' && payload.active_index >= 0
+        ? Math.min(payload.active_index, Math.max(0, next.length - 1))
+        : 0;
+    setActiveIndex(idx);
   };
 
   useEffect(() => {
@@ -105,7 +111,7 @@ export const SuggestionBar: React.FC = () => {
       style={{ background: 'transparent' }}
       className="w-screen h-screen flex items-center justify-center p-1.5 bg-transparent overflow-hidden"
     >
-      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-md text-[var(--text-primary)] max-w-full overflow-hidden">
+      <div className="inline-flex items-center gap-1 px-2 py-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-md text-[var(--text-primary)] max-w-full overflow-hidden">
         {hasCode && (
           <span
             title={t.floating.codeAwareBadge}
@@ -118,7 +124,7 @@ export const SuggestionBar: React.FC = () => {
         {hasSegmentation && (
           <span
             title={t.floating.segmentationBadge}
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--brand-primary)]/15 text-[var(--brand-primary)] text-[10px] font-bold shrink-0"
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--primary-soft)] text-[var(--brand-primary)] text-[10px] font-bold shrink-0"
           >
             <SplitSquareHorizontal className="w-3 h-3" />
             {t.floating.segmentationBadge}
@@ -129,36 +135,52 @@ export const SuggestionBar: React.FC = () => {
           <div className="h-4 w-px bg-[var(--border-subtle)] shrink-0" />
         )}
 
-        {items.map((item, idx) => (
-          <button
-            key={`${item.index}-${item.text}`}
-            type="button"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              setActiveIndex(idx);
-              void handleSelect(item.text);
-            }}
-            className={cn(
-              'inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer',
-              idx === activeIndex
-                ? 'bg-[var(--brand-primary)] text-white shadow-sm'
-                : 'hover:bg-slate-500/10'
-            )}
-          >
-            <kbd
+        {items.map((item, idx) => {
+          const isActive = idx === activeIndex;
+          return (
+            <button
+              key={`${item.index}-${item.text}`}
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setActiveIndex(idx);
+                void handleSelect(item.text);
+              }}
               className={cn(
-                'text-[10px] font-mono px-1 rounded',
-                idx === activeIndex
-                  ? 'bg-white/20 text-white'
-                  : 'bg-slate-500/15 text-[var(--text-muted)]'
+                'inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer',
+                isActive
+                  ? 'bg-[var(--brand-primary)] text-[var(--color-primary-foreground)] shadow-sm'
+                  : 'text-[var(--text-primary)] hover:bg-[var(--primary-soft)]'
               )}
             >
-              {idx === 0 ? 'Tab' : idx + 1}
-            </kbd>
-            <span dir="auto">{item.text}</span>
-          </button>
-        ))}
+              <kbd
+                className={cn(
+                  'text-[9px] font-mono px-1 py-0.2 rounded leading-tight',
+                  isActive
+                    ? 'bg-black/20 text-[var(--color-primary-foreground)]'
+                    : 'bg-slate-500/15 text-[var(--text-muted)]'
+                )}
+              >
+                {isActive ? 'Tab' : `Alt+${idx + 1}`}
+              </kbd>
+              <span dir="auto">{item.text}</span>
+            </button>
+          );
+        })}
+
+        {items.length > 1 && (
+          <span
+            title={
+              language === 'ar'
+                ? 'تنقل بين الاقتراحات بـ Alt+←→ ثم اضغط Tab أو Alt+رقم'
+                : 'Navigate with Alt+←→, accept with Tab or Alt+1..5'
+            }
+            className="ms-0.5 ps-1.5 border-s border-[var(--border-subtle)] text-[9px] font-mono text-[var(--text-muted)] shrink-0"
+          >
+            Alt+←→
+          </span>
+        )}
       </div>
     </div>
   );

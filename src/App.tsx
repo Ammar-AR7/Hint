@@ -11,7 +11,12 @@ import { SuggestionBar } from '@/components/floating/SuggestionBar';
 import { RegionCapture } from '@/components/floating/RegionCapture';
 import { OnboardingTour } from '@/components/tour/OnboardingTour';
 import { initDomPreferences, useAppStore } from '@/store/useAppStore';
-import { isTauriRuntime, listHistory, listKeybindings } from '@/hooks/useHintIpc';
+import {
+  getAppStatus,
+  isTauriRuntime,
+  listHistory,
+  listKeybindings,
+} from '@/hooks/useHintIpc';
 import type { FloatingView } from '@/types';
 
 interface ErrorBoundaryState {
@@ -82,6 +87,9 @@ export const App: React.FC = () => {
     setActiveTab,
     setPendingTranslatorText,
     updateTyping,
+    setAutostart,
+    setSmartRouting,
+    syncPreferencesFromStorage,
     setKeybindings,
     pushToast,
     setHistory,
@@ -92,6 +100,60 @@ export const App: React.FC = () => {
   useEffect(() => {
     initDomPreferences();
   }, []);
+
+  // Keep ALL windows (main + SuggestionBar + TranslationPopup + RegionCapture)
+  // synced instantly whenever theme, custom colors, or fonts change.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'hint-ui-preferences-v3') {
+        syncPreferencesFromStorage();
+      }
+    };
+    window.addEventListener('storage', onStorage);
+
+    let unlisten: (() => void) | undefined;
+    if (isTauriRuntime()) {
+      void (async () => {
+        try {
+          const { listen } = await import('@tauri-apps/api/event');
+          unlisten = await listen('hint://preferences-updated', () => {
+            syncPreferencesFromStorage();
+          });
+        } catch {
+          // ignore
+        }
+      })();
+    }
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      if (unlisten) unlisten();
+    };
+  }, [syncPreferencesFromStorage]);
+
+  useEffect(() => {
+    if (view !== 'main') return;
+    void getAppStatus().then((st) => {
+      if (!st) return;
+      if (typeof st.autostart_enabled === 'boolean') setAutostart(st.autostart_enabled);
+      if (typeof st.smart_routing === 'boolean') setSmartRouting(st.smart_routing);
+      const patch: {
+        enabled?: boolean;
+        wordSegmentation?: boolean;
+        codeAwareMode?: 'auto_pause' | 'code_keywords_only';
+      } = {};
+      if (typeof st.typing_enabled === 'boolean') patch.enabled = st.typing_enabled;
+      if (typeof st.word_segmentation === 'boolean') {
+        patch.wordSegmentation = st.word_segmentation;
+      }
+      if (
+        st.code_aware_mode === 'auto_pause' ||
+        st.code_aware_mode === 'code_keywords_only'
+      ) {
+        patch.codeAwareMode = st.code_aware_mode;
+      }
+      if (Object.keys(patch).length > 0) updateTyping(patch);
+    });
+  }, [view, setAutostart, setSmartRouting, updateTyping]);
 
   useEffect(() => {
     if (view === 'main') {

@@ -504,7 +504,16 @@ function parseInflections(raw?: string | string[] | null): string[] {
   if (Array.isArray(raw)) {
     return raw.map((s) => String(s).trim()).filter(Boolean);
   }
-  return String(raw)
+  const str = String(raw).trim();
+  if (!str) return [];
+  // Preserve structured pipe-separated key:value pairs (e.g., v2:ran|v3:run|ing:running|s3:runs)
+  if (str.includes('|')) {
+    return str
+      .split('|')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return str
     .split(/[,،;]+/)
     .map((s) => s.trim())
     .filter(Boolean);
@@ -1190,12 +1199,23 @@ export async function saveKeybindingDetailed(
 export async function syncGlossary(items: GlossaryEntry[]): Promise<void> {
   if (isTauriRuntime() && items.length > 0) {
     try {
-      const latest = items[0];
-      await invoke('upsert_glossary', {
-        term: latest.term,
-        preferred_translation: latest.preferredTranslation,
-        case_sensitive: latest.caseSensitive,
-      });
+      for (const item of items) {
+        await invoke('upsert_glossary', {
+          term: item.term,
+          preferred_translation: item.preferredTranslation,
+          case_sensitive: item.caseSensitive,
+        });
+      }
+    } catch {
+      // ignore in fallback
+    }
+  }
+}
+
+export async function deleteGlossaryBackend(id: number): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      await invoke('delete_glossary', { id });
     } catch {
       // ignore in fallback
     }
@@ -1205,13 +1225,85 @@ export async function syncGlossary(items: GlossaryEntry[]): Promise<void> {
 export async function syncAppRules(rules: AppRule[]): Promise<void> {
   if (isTauriRuntime() && rules.length > 0) {
     try {
-      const latest = rules[0];
+      for (const rule of rules) {
+        await invoke('upsert_app_rule', {
+          process_name: rule.processName,
+          mode: rule.mode,
+        });
+      }
+    } catch {
+      // ignore in fallback
+    }
+  }
+}
+
+export async function upsertAppRuleBackend(rule: AppRule): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
       await invoke('upsert_app_rule', {
-        process_name: latest.processName,
-        mode: latest.mode,
+        process_name: rule.processName,
+        mode: rule.mode,
       });
     } catch {
       // ignore in fallback
+    }
+  }
+}
+
+export async function setAppSetting(key: string, value: string): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      await invoke('set_app_setting', { key, value });
+    } catch {
+      // ignore in fallback
+    }
+  }
+}
+
+export async function getAppStatus(): Promise<{
+  locale?: string;
+  typing_enabled?: boolean;
+  word_segmentation?: boolean;
+  code_aware_mode?: 'auto_pause' | 'code_keywords_only';
+  smart_routing?: boolean;
+  autostart_enabled?: boolean;
+} | null> {
+  if (isTauriRuntime()) {
+    try {
+      return await invoke('get_app_status');
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function toggleHistoryFavoriteBackend(id: number): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      await invoke('toggle_history_favorite', { id });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function deleteHistoryItemBackend(id: number): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      await invoke('delete_history_item', { id });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function clearHistoryBackend(keepFavorites = false): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      await invoke('clear_history', { keep_favorites: keepFavorites });
+    } catch {
+      // ignore
     }
   }
 }

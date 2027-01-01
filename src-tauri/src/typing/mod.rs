@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::db::Database;
+use crate::dictionary;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SuggestionResult {
@@ -21,6 +22,7 @@ struct TrieNode {
     children: BTreeMap<char, TrieNode>,
     is_word: bool,
     freq: u32,
+    display: String,
 }
 
 pub struct WordTrie {
@@ -37,63 +39,77 @@ impl WordTrie {
     }
 
     pub fn insert(&mut self, word: &str, freq: u32) {
-        let lower = word.to_lowercase();
+        let trimmed = word.trim();
+        let norm = dictionary::normalize_for_search(trimmed);
+        if norm.is_empty() {
+            return;
+        }
         let mut node = &mut self.root;
-        for ch in lower.chars() {
+        for ch in norm.chars() {
             node = node.children.entry(ch).or_default();
+        }
+        if !node.is_word || freq >= node.freq {
+            node.display = trimmed.to_string();
         }
         node.is_word = true;
         node.freq = node.freq.max(freq);
-        self.vocab.insert(lower);
+        self.vocab.insert(norm);
     }
 
     pub fn prefix_lookup(&self, prefix: &str, limit: usize) -> Vec<String> {
-        let lower = prefix.trim().to_lowercase();
-        if lower.is_empty() {
+        let norm = dictionary::normalize_for_search(prefix);
+        if norm.is_empty() {
             return Vec::new();
         }
         let mut node = &self.root;
-        for ch in lower.chars() {
+        for ch in norm.chars() {
             match node.children.get(&ch) {
                 Some(next) => node = next,
                 None => return Vec::new(),
             }
         }
         let mut results: Vec<(u32, String)> = Vec::new();
-        let mut current = lower;
-        Self::collect(node, &mut current, &mut results);
+        Self::collect(node, &mut results);
         results.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        results
-            .into_iter()
-            .take(limit)
-            .map(|(_, w)| w)
-            .collect()
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for (_, w) in results {
+            let key = dictionary::normalize_for_search(&w);
+            if seen.insert(key) {
+                out.push(w);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        out
     }
 
-    fn collect(node: &TrieNode, current: &mut String, out: &mut Vec<(u32, String)>) {
-        if node.is_word {
-            out.push((node.freq, current.clone()));
+    fn collect(node: &TrieNode, out: &mut Vec<(u32, String)>) {
+        if node.is_word && !node.display.is_empty() {
+            out.push((node.freq, node.display.clone()));
         }
-        for (ch, child) in &node.children {
-            current.push(*ch);
-            Self::collect(child, current, out);
-            current.pop();
+        for child in node.children.values() {
+            Self::collect(child, out);
         }
     }
 
-    /// Trie + DP word segmentation for concatenated Arabic or English words
-    /// e.g. "كيفحالك" -> Some("كيف حالك"), "helloworld" -> Some("hello world").
+    /// Trie + DP word segmentation for concatenated Arabic (normalized) or English words
+    /// e.g. "كيفحالك" -> Some("كيف حالك"), "انشاءالله" -> Some("ان شاء الله"),
+    /// "helloworld" -> Some("hello world").
     pub fn segment_word(&self, raw: &str) -> Option<String> {
-        let chars: Vec<char> = raw.trim().to_lowercase().chars().collect();
+        let norm = dictionary::normalize_for_search(raw);
+        let chars: Vec<char> = norm.chars().collect();
         let n = chars.len();
-        if n < 4 || self.vocab.contains(&raw.trim().to_lowercase()) {
+        // Guard against pathological ultra-long inputs
+        if n < 4 || n > 64 || self.vocab.contains(&norm) {
             return None;
         }
-        let mut dp: Vec<Option<(usize, u32)>> = vec![None; n + 1];
-        dp[0] = Some((0, 0));
+        let mut dp: Vec<Option<(usize, u32, String)>> = vec![None; n + 1];
+        dp[0] = Some((0, 0, String::new()));
 
         for i in 0..n {
-            let Some((_, cur_score)) = dp[i] else {
+            let Some((_, cur_score, _)) = dp[i].clone() else {
                 continue;
             };
             let mut node = &self.root;
@@ -104,23 +120,25 @@ impl WordTrie {
                 node = next;
                 if node.is_word {
                     let word_len = j - i + 1;
-                    // Reward longer valid words slightly to avoid splitting into 1-char pieces
-                    let score = cur_score + node.freq + (word_len as u32 * 5);
-                    if dp[j + 1].map(|(_, s)| score > s).unwrap_or(true) {
-                        dp[j + 1] = Some((i, score));
+                    // Skip 1-char splits to avoid noisy fragmenting
+                    if word_len < 2 && n > 4 {
+                        continue;
+                    }
+                    let score = cur_score + node.freq + (word_len as u32 * 8);
+                    if dp[j + 1].as_ref().map(|(_, s, _)| score > *s).unwrap_or(true) {
+                        dp[j + 1] = Some((i, score, node.display.clone()));
                     }
                 }
             }
         }
 
-        dp[n]?;
+        dp[n].as_ref()?;
         let mut parts = Vec::new();
         let mut idx = n;
         while idx > 0 {
-            let (prev, _) = dp[idx]?;
-            let word: String = chars[prev..idx].iter().collect();
-            parts.push(word);
-            idx = prev;
+            let (prev, _, ref disp) = dp[idx].as_ref()?;
+            parts.push(disp.clone());
+            idx = *prev;
         }
         parts.reverse();
         if parts.len() > 1 {
@@ -135,6 +153,7 @@ fn global_trie() -> &'static WordTrie {
     static TRIE: OnceLock<WordTrie> = OnceLock::new();
     TRIE.get_or_init(|| {
         let mut t = WordTrie::new();
+        // English high-frequency & dev words
         let en_words = [
             ("hello", 100), ("world", 98), ("help", 90), ("hint", 95),
             ("idle", 80), ("idler", 40), ("translate", 92), ("translation", 88),
@@ -147,20 +166,103 @@ fn global_trie() -> &'static WordTrie {
             ("export", 79), ("import", 81), ("string", 83), ("number", 77),
             ("boolean", 74), ("window", 82), ("cursor", 70), ("smart", 84),
             ("fast", 82), ("light", 78), ("dark", 77), ("good", 90), ("morning", 85),
+            ("evening", 82), ("please", 88), ("thanks", 87), ("thank", 86),
+            ("update", 84), ("version", 80), ("install", 79), ("build", 81),
+            ("error", 83), ("warning", 78), ("success", 82), ("failed", 76),
+            ("computer", 80), ("keyboard", 76), ("message", 84), ("question", 83),
+            ("answer", 82), ("because", 87), ("before", 85), ("after", 85),
+            ("between", 81), ("through", 80), ("without", 82), ("always", 84),
+            ("sometimes", 76), ("really", 83), ("actually", 80), ("already", 81),
         ];
         for (w, f) in en_words {
             t.insert(w, f);
         }
-        let ar_words = [
-            ("كيف", 100), ("حالك", 98), ("مرحبا", 96), ("السلام", 95), ("عليكم", 94),
-            ("شكرا", 92), ("ترجمة", 90), ("الترجمة", 89), ("قاموس", 85), ("القاموس", 84),
-            ("نموذج", 88), ("لغوي", 86), ("مساعد", 82), ("الكتابة", 81), ("الذكي", 83),
-            ("مشروع", 80), ("برنامج", 79), ("إعدادات", 78), ("اختصار", 77), ("ملف", 85),
-            ("كود", 84), ("برمجة", 80), ("سريع", 76), ("خفيف", 75), ("تطبيق", 82),
-            ("اليوم", 88), ("صباح", 85), ("الخير", 86), ("مساء", 84), ("الله", 99),
+
+        // Arabic MSA + Yemeni / Gulf / Egyptian / Levantine dialects & daily software words
+        // Indexed normalized (hamza/ta-marbuta/alef-maksura/tashkeel-insensitive) while preserving natural spelling!
+        let ar_words: &[(&str, u32)] = &[
+            // Yemeni & common conversational
+            ("أشتي", 100), ("أشوف", 94), ("أيش", 99), ("ايش", 95), ("إيش", 96),
+            ("ذلحين", 95), ("دحين", 94), ("هالحين", 92), ("مابش", 96), ("مافي", 95),
+            ("عشان", 99), ("علشان", 97), ("كمان", 98), ("برضه", 93), ("برضو", 92),
+            ("طيب", 99), ("تمام", 99), ("أبشر", 97), ("يلا", 97), ("خلاص", 97),
+            ("حلو", 95), ("ممتاز", 96), ("مضبوط", 95), ("صحيح", 94), ("غلط", 90),
+            ("أكيد", 95), ("والله", 96), ("حاضر", 93), ("تسلم", 95), ("مشكور", 94),
+            ("شكراً", 98), ("شكرا", 97), ("عفواً", 92), ("يعني", 98), ("بس", 95),
+            ("مش", 96), ("مو", 94), ("مهما", 85), ("ممكن", 96), ("لازم", 95),
+            ("ضروري", 94), ("المفروض", 96), ("عادي", 93), ("جداً", 96), ("كثير", 94),
+            ("شوية", 92), ("قليل", 89), ("بعدين", 93), ("بكرة", 94), ("أمس", 91),
+            ("اليوم", 96), ("الآن", 97), ("حالك", 97), ("كيفك", 98), ("كيف", 99),
+            ("وين", 97), ("فين", 95), ("ليه", 95), ("ليش", 96), ("إزيك", 93),
+            ("شلونك", 94), ("شخبارك", 92), ("أبغى", 96), ("أبي", 94), ("بدي", 95),
+            ("عايز", 95), ("عاوز", 92), ("أيوة", 94), ("أيوه", 92), ("إيه", 91),
+            ("هلا", 98), ("أهلاً", 97), ("أهلين", 94), ("مرحباً", 97), ("مرحبا", 96),
+            ("مساء", 92), ("صباح", 94), ("الخير", 95), ("النور", 91), ("الفل", 88),
+            ("الحمدلله", 96), ("الله", 99), ("شاء", 92), ("إن", 90), ("ما", 85),
+            ("إن شاء الله", 98), ("ما شاء الله", 96), ("السلام", 98), ("عليكم", 97),
+            ("وعليكم", 95), ("السلام عليكم", 97), ("صباح الخير", 95), ("مساء الخير", 94),
+            ("مع السلامة", 92), ("تصبح على خير", 91), ("يعطيك", 90), ("العافية", 92),
+            ("الله يعطيك العافية", 95), ("جزاك الله خير", 93), ("كيف حالك", 97),
+            ("معليش", 94), ("آسف", 93), ("عفوا", 91), ("تفضل", 93), ("تكرم", 90),
+            ("أقصد", 90), ("أفهم", 91), ("أعرف", 92), ("أحتاج", 94), ("أريد", 95),
+            ("أقدر", 94), ("نقدر", 92), ("تقدر", 92), ("أسوي", 93), ("أفعل", 93),
+            ("أعمل", 93), ("أبدأ", 92), ("أجرب", 93), ("أضغط", 91), ("أكتب", 91),
+            ("أقرأ", 89), ("أرسل", 92), ("أفتح", 91), ("أغلق", 89), ("أحذف", 88),
+            ("أحفظ", 90), ("اللي", 95), ("الي", 92), ("الذي", 92), ("التي", 91),
+            ("هذا", 97), ("هذه", 96), ("هذيك", 91), ("ذلك", 91), ("تلك", 89),
+            ("هنا", 95), ("هناك", 93), ("كذا", 95), ("كده", 93), ("هيك", 94),
+            ("عندي", 94), ("عندك", 93), ("عندنا", 92), ("معك", 91), ("معي", 91),
+            ("معانا", 92), ("علينا", 89), ("فيك", 88), ("فية", 87), ("فيه", 92),
+            ("فينا", 87), ("كله", 91), ("كلها", 90), ("كلهم", 88), ("دايماً", 91),
+            ("دائماً", 92), ("غالباً", 89), ("أحياناً", 89), ("تقريباً", 93), ("فعلاً", 92),
+            ("أصلاً", 92), ("خصوصاً", 89), ("بسرعة", 92), ("بسهولة", 91), ("بسلاسة", 90),
+            ("بصراحة", 92), ("مباشرة", 92), ("تلقائي", 93), ("تلقائياً", 93), ("فوري", 91),
+            ("فورياً", 90), ("جاهز", 94), ("شغال", 96), ("واضح", 94), ("قريب", 90),
+            ("بعيد", 88), ("سريع", 93), ("خفيف", 92), ("ثقيل", 86), ("جديد", 93),
+            ("قديم", 88), ("كبير", 91), ("صغير", 90), ("طويل", 89), ("قصير", 88),
+            ("مناسب", 91), ("مهم", 93), ("أهم", 90), ("أفضل", 93), ("أحسن", 93),
+            ("جميل", 93), ("رائع", 92), ("مفيد", 90), ("بسيط", 90), ("متكامل", 89),
+            ("مشكلة", 96), ("حل", 88), ("ملاحظة", 92), ("تفاصيل", 93), ("ميزة", 90),
+            ("مميزات", 91), ("تعديل", 91), ("إصلاح", 90), ("تحسين", 91), ("فحص", 90),
+            ("اختبار", 90), ("تجربة", 92), ("تشغيل", 91), ("إيقاف", 88), ("إغلاق", 89),
+            // Daily tech / Hint domain Arabic words
+            ("مشروع", 94), ("المشروع", 94), ("برنامج", 93), ("البرنامج", 93),
+            ("تطبيق", 94), ("التطبيق", 94), ("ترجمة", 96), ("الترجمة", 96),
+            ("مترجم", 92), ("المترجم", 92), ("قاموس", 93), ("القاموس", 93),
+            ("نموذج", 92), ("لغوي", 90), ("مساعد", 93), ("المساعد", 92),
+            ("الكتابة", 92), ("الذكي", 91), ("إعدادات", 92), ("الإعدادات", 92),
+            ("اختصار", 91), ("اختصارات", 92), ("الاختصارات", 92), ("ملف", 92),
+            ("الملف", 92), ("مجلد", 88), ("شاشة", 89), ("الشاشة", 90),
+            ("نافذة", 89), ("النافذة", 90), ("كود", 93), ("برمجة", 90),
+            ("برمجي", 88), ("تحديث", 91), ("التحديث", 90), ("تصميم", 91),
+            ("التصميم", 90), ("ألوان", 91), ("الألوان", 91), ("خطوط", 90),
+            ("الخطوط", 90), ("نظام", 90), ("النظام", 90), ("إنترنت", 91),
+            ("الإنترنت", 90), ("سيرفر", 87), ("بيانات", 89), ("البيانات", 88),
+            ("قاعدة", 88), ("مستخدم", 90), ("كلمة", 92), ("كلمات", 91),
+            ("جملة", 90), ("صفحة", 91), ("صورة", 90), ("صور", 89),
+            ("مستند", 89), ("النسخة", 89), ("إصدار", 90), ("الإصدار", 90),
+            ("البحث", 91), ("القاموس", 93), ("العربية", 92), ("الإنجليزية", 91),
+            ("اللغة", 91), ("تصريف", 89), ("تصريفات", 89), ("مرادفات", 88),
+            ("معنى", 90), ("المعنى", 89), ("نطق", 90), ("النطق", 89),
+            ("اقتراح", 90), ("اقتراحات", 91), ("المقترحة", 89),
+            ("تخصيص", 91), ("الخلفية", 89), ("البطاقات", 88), ("العناوين", 88),
+            ("الداكن", 89), ("الفاتح", 89), ("الوضع", 90), ("الجولة", 89),
+            ("الإرشادية", 88),
+            // Yemeni / Gulf / Egyptian / Levantine extra phrases
+            ("ايش الأخبار", 88), ("كل عام", 86), ("على طول", 88), ("من فضلك", 92),
+            ("لو سمحت", 93), ("يعني إيه", 87), ("ما قصرت", 90), ("الله يسلمك", 90),
+            ("فاهم عليك", 88), ("مش مشكلة", 91), ("مو مشكلة", 90), ("مابش داعي", 90),
+            ("بأذن الله", 89), ("بإذن الله", 91), ("على راحتك", 89), ("خذ وقتك", 89),
+            ("دقيقة واحدة", 88), ("ثانية واحدة", 87), ("الوقت الحالي", 88),
+            ("هسه", 89), ("هلأ", 89), ("لسه", 91), ("لسا", 89), ("بره", 86),
+            ("جوه", 86), ("فوق", 90), ("تحت", 90), ("جنب", 89), ("قبل", 92),
+            ("بعد", 92), ("عشان كذا", 91), ("علشان كذا", 90), ("بالنسبة", 92),
+            ("بشكل", 93), ("أولاً", 91), ("ثانياً", 90), ("أخيراً", 89),
+            ("حالياً", 92), ("مؤخراً", 88), ("قريباً", 90), ("مثلاً", 93),
+            ("حقيقي", 90), ("بالفعل", 91), ("للأسف", 90), ("الحمد لله", 94),
         ];
         for (w, f) in ar_words {
-            t.insert(w, f);
+            t.insert(w, *f);
         }
         t
     })
@@ -178,7 +280,6 @@ pub fn is_code_like(text: &str) -> bool {
     {
         return true;
     }
-    // Detect camelCase transition (lower followed by upper inside a token)
     let mut prev_lower = false;
     for ch in trimmed.chars() {
         if prev_lower && ch.is_ascii_uppercase() {
@@ -224,10 +325,7 @@ pub fn get_foreground_process_name() -> Option<String> {
         let _ = CloseHandle(proc_handle);
         if ok && size > 0 {
             let full = String::from_utf16_lossy(&buf[..size as usize]);
-            return full
-                .rsplit('\\')
-                .next()
-                .map(|s| s.to_string());
+            return full.rsplit('\\').next().map(|s| s.to_string());
         }
     }
     None
@@ -252,6 +350,14 @@ pub fn suggest_completions(
         }
     }
 
+    let word_segmentation_enabled = db
+        .get_setting("word_segmentation")
+        .map(|v| v != "false")
+        .unwrap_or(true);
+    let code_aware_mode = db
+        .get_setting("code_aware_mode")
+        .unwrap_or_else(|| "auto_pause".into());
+
     let code_detected = rule_mode == "code_only" || is_code_like(input);
     if rule_mode == "block" {
         return SuggestionResult {
@@ -264,15 +370,61 @@ pub fn suggest_completions(
         };
     }
 
-    let trie = global_trie();
-    let segmented = trie.segment_word(input);
-    let mut suggestions = trie.prefix_lookup(input, 5);
+    // If user enabled auto_pause and typed a code-like token, pause suggestions quietly
+    if code_aware_mode == "auto_pause" && is_code_like(input) && rule_mode != "code_only" {
+        return SuggestionResult {
+            input: input.to_string(),
+            suggestions: Vec::new(),
+            segmented: None,
+            code_detected: true,
+            app_name,
+            rule_mode,
+        };
+    }
 
-    // Pull additional completions from the 140K FreeDict SQLite dictionary (< 1ms)
+    let norm_input = dictionary::normalize_for_search(input);
+    let trie = global_trie();
+    let segmented = if word_segmentation_enabled {
+        trie.segment_word(input)
+    } else {
+        None
+    };
+
+    let mut suggestions: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    // 1. Custom Glossary terms matching prefix (highest priority)
+    if let Ok(glossary) = db.list_glossary() {
+        for g in glossary {
+            let gn = dictionary::normalize_for_search(&g.term);
+            if !norm_input.is_empty() && gn.starts_with(&norm_input) && gn != norm_input {
+                if seen.insert(gn) {
+                    suggestions.push(g.term);
+                    if suggestions.len() >= 5 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Normalized Trie (English + Arabic MSA + Yemeni/Gulf/Egyptian/Levantine dialects!)
+    for w in trie.prefix_lookup(input, 6) {
+        let wn = dictionary::normalize_for_search(&w);
+        if seen.insert(wn) {
+            suggestions.push(w);
+            if suggestions.len() >= 5 {
+                break;
+            }
+        }
+    }
+
+    // 3. FreeDict 140K SQLite dictionary (< 1ms)
     if suggestions.len() < 5 && !code_detected {
-        let extra = crate::dictionary::suggest_words_from_freedict(input, 6);
+        let extra = dictionary::suggest_words_from_freedict(input, 8);
         for w in extra {
-            if !suggestions.iter().any(|s| s.eq_ignore_ascii_case(&w)) {
+            let wn = dictionary::normalize_for_search(&w);
+            if seen.insert(wn) {
                 suggestions.push(w);
                 if suggestions.len() >= 5 {
                     break;
@@ -282,7 +434,8 @@ pub fn suggest_completions(
     }
 
     if let Some(ref seg) = segmented {
-        if !suggestions.contains(seg) {
+        let sn = dictionary::normalize_for_search(seg);
+        if seen.insert(sn) {
             suggestions.insert(0, seg.clone());
             suggestions.truncate(5);
         }
