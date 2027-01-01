@@ -21,6 +21,7 @@ import type {
   Keybinding,
   Language,
   NavTab,
+  SavedCustomTheme,
   ShortcutAction,
   ThemeMode,
   ToastItem,
@@ -40,6 +41,7 @@ interface PersistedPreferences {
   lightPalette: CustomColorPalette;
   darkPalette: CustomColorPalette;
   swatches: string[];
+  savedThemes: SavedCustomTheme[];
 }
 
 interface AppState {
@@ -52,6 +54,7 @@ interface AppState {
   lightPalette: CustomColorPalette;
   darkPalette: CustomColorPalette;
   swatches: string[];
+  savedThemes: SavedCustomTheme[];
   autostart: boolean;
   activeTab: NavTab;
   sidebarCollapsed: boolean;
@@ -82,6 +85,12 @@ interface AppState {
   ) => void;
   applyThemePreset: (mode: ThemeMode, presetId: string) => void;
   resetPalette: (mode: ThemeMode | 'both') => void;
+  saveCurrentTheme: (name: string, mode: ThemeMode) => void;
+  applySavedTheme: (id: string) => void;
+  deleteSavedTheme: (id: string) => void;
+  addSwatch: (hex: string) => boolean;
+  removeSwatch: (hex: string) => void;
+  resetSwatches: () => void;
   syncPreferencesFromStorage: () => void;
   setFontSize: (size: number) => void;
   setArabicFont: (font: ArabicFontFamily) => void;
@@ -270,6 +279,7 @@ function loadInitialPreferences(): PersistedPreferences {
     lightPalette: { ...DEFAULT_LIGHT_PALETTE },
     darkPalette: { ...DEFAULT_DARK_PALETTE },
     swatches: [...DEFAULT_SWATCHES],
+    savedThemes: [],
   };
 
   try {
@@ -285,10 +295,34 @@ function loadInitialPreferences(): PersistedPreferences {
         englishFont: p.englishFont || 'IBM Plex Sans Arabic',
         lightPalette: sanitizePalette(p.lightPalette, DEFAULT_LIGHT_PALETTE),
         darkPalette: sanitizePalette(p.darkPalette, DEFAULT_DARK_PALETTE),
-        swatches:
-          Array.isArray(p.swatches) && p.swatches.length > 0
-            ? p.swatches.slice(0, 16)
-            : [...DEFAULT_SWATCHES],
+        swatches: Array.isArray(p.swatches)
+          ? p.swatches
+              .map((h: unknown) => normalizeHex6(typeof h === 'string' ? h : ''))
+              .filter((h: string | null): h is string => Boolean(h))
+              .slice(0, 24)
+          : [...DEFAULT_SWATCHES],
+        savedThemes: Array.isArray(p.savedThemes)
+          ? p.savedThemes
+              .filter(
+                (item: unknown): item is SavedCustomTheme =>
+                  Boolean(item) &&
+                  typeof item === 'object' &&
+                  typeof (item as SavedCustomTheme).id === 'string' &&
+                  typeof (item as SavedCustomTheme).name === 'string'
+              )
+              .map((item: SavedCustomTheme) => {
+                const mode: ThemeMode = item.mode === 'dark' ? 'dark' : 'light';
+                const fb = mode === 'dark' ? DEFAULT_DARK_PALETTE : DEFAULT_LIGHT_PALETTE;
+                return {
+                  id: item.id,
+                  name: item.name.trim() || 'Custom Theme',
+                  mode,
+                  palette: sanitizePalette(item.palette, fb),
+                  createdAt: Number(item.createdAt) || Date.now(),
+                };
+              })
+              .slice(0, 24)
+          : [],
       };
     }
 
@@ -335,6 +369,7 @@ function snapshotPrefs(state: AppState): PersistedPreferences {
     lightPalette: state.lightPalette,
     darkPalette: state.darkPalette,
     swatches: state.swatches,
+    savedThemes: state.savedThemes,
   };
 }
 
@@ -351,6 +386,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   lightPalette: initPrefs.lightPalette,
   darkPalette: initPrefs.darkPalette,
   swatches: initPrefs.swatches,
+  savedThemes: initPrefs.savedThemes,
   autostart: false,
   activeTab: 'translator',
   sidebarCollapsed: (() => {
@@ -511,6 +547,74 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     applyDomPreferences(snapshotPrefs(get()), true);
   },
+  saveCurrentTheme: (name, mode) => {
+    const s = get();
+    const fallbackName = s.language === 'ar' ? 'ثيم مخصص' : 'Custom Theme';
+    const cleanName = name.trim() || fallbackName;
+    const palette = mode === 'dark' ? { ...s.darkPalette } : { ...s.lightPalette };
+    const id = `custom-${Date.now()}`;
+    const entry: SavedCustomTheme = {
+      id,
+      name: cleanName,
+      mode,
+      palette,
+      createdAt: Date.now(),
+    };
+    set({
+      savedThemes: [entry, ...s.savedThemes].slice(0, 24),
+      accentColor: id,
+    });
+    applyDomPreferences(snapshotPrefs(get()), true);
+  },
+  applySavedTheme: (id) => {
+    const s = get();
+    const found = s.savedThemes.find((t) => t.id === id);
+    if (!found) return;
+    if (found.mode === 'dark') {
+      set({
+        theme: 'dark',
+        accentColor: found.id,
+        darkPalette: { ...found.palette },
+      });
+    } else {
+      set({
+        theme: 'light',
+        accentColor: found.id,
+        lightPalette: { ...found.palette },
+      });
+    }
+    applyDomPreferences(snapshotPrefs(get()), true);
+  },
+  deleteSavedTheme: (id) => {
+    const s = get();
+    set({
+      savedThemes: s.savedThemes.filter((t) => t.id !== id),
+      ...(s.accentColor === id ? { accentColor: 'custom' } : {}),
+    });
+    applyDomPreferences(snapshotPrefs(get()), true);
+  },
+  addSwatch: (hex) => {
+    const clean = normalizeHex6(hex);
+    if (!clean) return false;
+    const s = get();
+    if (s.swatches.some((sw) => sw.toUpperCase() === clean.toUpperCase())) {
+      return false;
+    }
+    set({ swatches: [clean, ...s.swatches].slice(0, 24) });
+    applyDomPreferences(snapshotPrefs(get()), true);
+    return true;
+  },
+  removeSwatch: (hex) => {
+    const target = hex.toUpperCase();
+    set((s) => ({
+      swatches: s.swatches.filter((sw) => sw.toUpperCase() !== target),
+    }));
+    applyDomPreferences(snapshotPrefs(get()), true);
+  },
+  resetSwatches: () => {
+    set({ swatches: [...DEFAULT_SWATCHES] });
+    applyDomPreferences(snapshotPrefs(get()), true);
+  },
   syncPreferencesFromStorage: () => {
     const loaded = loadInitialPreferences();
     set({
@@ -523,6 +627,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       lightPalette: loaded.lightPalette,
       darkPalette: loaded.darkPalette,
       swatches: loaded.swatches,
+      savedThemes: loaded.savedThemes,
     });
     applyDomPreferences(loaded, false);
   },

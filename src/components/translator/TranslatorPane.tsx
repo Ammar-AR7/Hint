@@ -12,17 +12,21 @@ import {
   Star,
   Trash2,
   Volume2,
+  X,
   Zap,
 } from 'lucide-react';
 import { Badge, Button, Card, ProgressBar, Switch, cn } from '@/shared/ui';
 import { useAppStore } from '@/store/useAppStore';
 import { getTranslations } from '@/core/i18n';
 import {
+  detectOppositeTargetLang,
   exportDocument,
   extractDocument,
   isTauriRuntime,
   speakText,
+  translateDocumentPage,
   translateText,
+  useTtsCapabilities,
   type DocumentSegment,
 } from '@/hooks/useHintIpc';
 import { invoke } from '@tauri-apps/api/core';
@@ -47,6 +51,7 @@ export const TranslatorPane: React.FC = () => {
     pushToast,
   } = useAppStore();
   const t = getTranslations(language);
+  const ttsCaps = useTtsCapabilities();
 
   const [sourceLang, setSourceLang] = useState<LangCode>('auto');
   const [targetLang, setTargetLang] = useState<'ar' | 'en'>('ar');
@@ -75,6 +80,7 @@ export const TranslatorPane: React.FC = () => {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const advancedRef = useRef<HTMLDivElement | null>(null);
   const translateReqIdRef = useRef(0);
+  const fileJobIdRef = useRef(0);
   const lastTranslatedKeyRef = useRef('');
 
   useEffect(() => {
@@ -111,11 +117,17 @@ export const TranslatorPane: React.FC = () => {
   }, [pendingTranslatorText, setPendingTranslatorText]);
 
   const handleSpeak = async (text: string, lang: 'ar' | 'en') => {
-    const ok = await speakText(text, lang);
-    if (!ok && lang === 'ar') {
+    await speakText(text, lang);
+  };
+
+  const handleCancelOrClearFile = () => {
+    const wasRunning = activeFile != null && activeFile.progress < 100;
+    fileJobIdRef.current += 1;
+    setActiveFile(null);
+    if (wasRunning) {
       pushToast(
-        'لا يوجد صوت عربي مثبّت في Windows حالياً. أضفه من: الإعدادات ← الوقت واللغة ← الكلام ← إدارة الأصوات.',
-        'warning'
+        language === 'ar' ? 'تم إلغاء ترجمة الملف' : 'File translation cancelled',
+        'info'
       );
     }
   };
@@ -230,6 +242,8 @@ export const TranslatorPane: React.FC = () => {
       return;
     }
 
+    const jobId = ++fileJobIdRef.current;
+
     setActiveFile({
       name,
       path,
@@ -240,11 +254,12 @@ export const TranslatorPane: React.FC = () => {
       totalCount: 0,
       statusText:
         language === 'ar'
-          ? 'جارٍ استخراج النص والصفحات...'
-          : 'Extracting pages and text...',
+          ? 'جارٍ استخراج النص وتنسيق الصفحات...'
+          : 'Extracting pages and visual layout...',
     });
 
     const preview = await extractDocument(path);
+    if (fileJobIdRef.current !== jobId) return;
     if (!preview || preview.segments.length === 0) {
       setActiveFile(null);
       pushToast(
@@ -277,6 +292,7 @@ export const TranslatorPane: React.FC = () => {
       return;
     }
 
+    const autoDocTarget = detectOppositeTargetLang(preview.segments);
     const updated: DocumentSegment[] = preview.segments.map((s) => ({ ...s }));
     setActiveFile({
       name,
@@ -288,24 +304,18 @@ export const TranslatorPane: React.FC = () => {
       totalCount: total,
       statusText:
         language === 'ar'
-          ? `جارٍ ترجمة 0 من ${total} صفحة/جزء...`
-          : `Translating 0 of ${total}...`,
+          ? `جارٍ ترجمة 0 من ${total} صفحة/جزء (${autoDocTarget === 'ar' ? 'إلى العربية' : 'إلى الإنجليزية'})...`
+          : `Translating 0 of ${total} (${autoDocTarget.toUpperCase()})...`,
     });
 
     let done = 0;
     for (let i = 0; i < updated.length; i++) {
+      if (fileJobIdRef.current !== jobId) return;
       const seg = updated[i];
       if (seg.original.trim()) {
-        const res = await translateText({
-          text: seg.original,
-          sourceLang: 'auto',
-          targetLang,
-          tier: (activeModelId as ModelTierId | undefined) ?? undefined,
-          smartRouting,
-          codeShield,
-          source: 'doc',
-        });
-        updated[i] = { ...seg, translated: res.translatedText };
+        const translatedSeg = await translateDocumentPage(seg, autoDocTarget);
+        if (fileJobIdRef.current !== jobId) return;
+        updated[i] = translatedSeg;
       }
       done += 1;
       const pct = Math.min(100, Math.round(10 + (done / total) * 90));
@@ -328,6 +338,7 @@ export const TranslatorPane: React.FC = () => {
       });
     }
 
+    if (fileJobIdRef.current !== jobId) return;
     pushToast(
       language === 'ar' ? `تمت ترجمة الملف: ${name}` : `Translated file: ${name}`,
       'success'
@@ -337,20 +348,27 @@ export const TranslatorPane: React.FC = () => {
   const handleBrowserFile = async (file: File) => {
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     if (ext === 'txt' || ext === 'md') {
+      const jobId = ++fileJobIdRef.current;
       const text = await file.text();
+      if (fileJobIdRef.current !== jobId) return;
       setInputText(text);
       const parts = text
         .split(/\n{2,}/)
         .map((s) => s.trim())
         .filter(Boolean);
+      const autoDocTarget = detectOppositeTargetLang(
+        parts.map((p) => ({ original: p }))
+      );
       const segs: DocumentSegment[] = [];
       for (let i = 0; i < parts.length; i++) {
+        if (fileJobIdRef.current !== jobId) return;
         const res = await translateText({
           text: parts[i],
           sourceLang: 'auto',
-          targetLang,
+          targetLang: autoDocTarget,
           source: 'doc',
         });
+        if (fileJobIdRef.current !== jobId) return;
         segs.push({ index: i + 1, original: parts[i], translated: res.translatedText });
         setActiveFile({
           name: file.name,
@@ -613,14 +631,23 @@ export const TranslatorPane: React.FC = () => {
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--surface-border,#E5E0D5)]">
             <div className="flex items-center gap-1.5">
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={!inputText}
-                onClick={() => void handleSpeak(inputText, sourceLang === 'ar' ? 'ar' : 'en')}
-              >
-                <Volume2 className="w-3.5 h-3.5" />
-              </Button>
+              {(() => {
+                const srcIsAr =
+                  sourceLang === 'ar' ||
+                  (sourceLang === 'auto' && /[\u0600-\u06FF]/.test(inputText));
+                const canSpeak = srcIsAr ? ttsCaps.hasArabic : ttsCaps.hasEnglish;
+                if (!canSpeak) return null;
+                return (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={!inputText}
+                    onClick={() => void handleSpeak(inputText, srcIsAr ? 'ar' : 'en')}
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                  </Button>
+                );
+              })()}
               <Button
                 size="sm"
                 variant="ghost"
@@ -716,15 +743,22 @@ export const TranslatorPane: React.FC = () => {
                 <Copy className="w-3.5 h-3.5" />
                 {t.common.copy}
               </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={!result}
-                onClick={() => result && void handleSpeak(result.translatedText, result.targetLang)}
-              >
-                <Volume2 className="w-3.5 h-3.5" />
-                {t.common.speak}
-              </Button>
+              {(() => {
+                const outLang = result?.targetLang ?? targetLang;
+                const canSpeak = outLang === 'ar' ? ttsCaps.hasArabic : ttsCaps.hasEnglish;
+                if (!canSpeak) return null;
+                return (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={!result}
+                    onClick={() => result && void handleSpeak(result.translatedText, result.targetLang)}
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    {t.common.speak}
+                  </Button>
+                );
+              })()}
               <Button
                 size="sm"
                 variant="ghost"
@@ -782,11 +816,34 @@ export const TranslatorPane: React.FC = () => {
 
       {activeFile && (
         <Card className="p-4 space-y-3">
-          <ProgressBar
-            value={activeFile.progress}
-            label={`${activeFile.name} — ${activeFile.statusText}`}
-            variant={activeFile.progress === 100 ? 'success' : 'primary'}
-          />
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex-1 min-w-0">
+              <ProgressBar
+                value={activeFile.progress}
+                label={`${activeFile.name} — ${activeFile.statusText}`}
+                variant={activeFile.progress === 100 ? 'success' : 'primary'}
+              />
+            </div>
+            <Button
+              size="sm"
+              variant={activeFile.progress < 100 ? 'outline' : 'ghost'}
+              onClick={handleCancelOrClearFile}
+              className={
+                activeFile.progress < 100
+                  ? 'text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10 shrink-0'
+                  : 'shrink-0'
+              }
+            >
+              <X className="w-3.5 h-3.5" />
+              {activeFile.progress < 100
+                ? language === 'ar'
+                  ? 'إلغاء الترجمة'
+                  : 'Cancel'
+                : language === 'ar'
+                  ? 'إغلاق / ملف آخر'
+                  : 'Clear / New'}
+            </Button>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"

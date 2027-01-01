@@ -95,6 +95,9 @@ fn ensure_server_running() -> Result<(), String> {
             && guard.is_some();
 
         if !alive {
+            let threads = std::thread::available_parallelism()
+                .map(|n| (n.get() / 2).clamp(4, 8))
+                .unwrap_or(4);
             let mut cmd = Command::new(&server_exe);
             cmd.arg("-m")
                 .arg(&model_path)
@@ -103,7 +106,9 @@ fn ensure_server_running() -> Result<(), String> {
                 .arg("--port")
                 .arg(LLAMA_PORT.to_string())
                 .arg("-c")
-                .arg("2048")
+                .arg("4096")
+                .arg("-t")
+                .arg(threads.to_string())
                 .arg("-ngl")
                 .arg("99") // Offload all layers to GPU (Vulkan) when available, auto-falls back to CPU
                 .arg("--log-disable")
@@ -151,14 +156,88 @@ fn parse_http_json_body(raw: &str) -> Result<String, String> {
     Err("No JSON object in llama-server response".to_string())
 }
 
-pub fn translate(text: &str, source_lang: &str, target_lang: &str) -> Result<String, String> {
-    ensure_server_running()?;
+fn has_translatable_letters(text: &str) -> bool {
+    text.chars().any(|c| {
+        c.is_ascii_alphabetic()
+            || ('\u{0600}'..='\u{06FF}').contains(&c)
+            || ('\u{0750}'..='\u{077F}').contains(&c)
+    })
+}
 
+fn clean_llm_output(text: &str, target_lang: &str) -> String {
+    if target_lang != "ar" && target_lang != "en" {
+        return text.trim().to_string();
+    }
+    let filtered: String = text
+        .chars()
+        .filter(|&c| {
+            let code = c as u32;
+            c != '\u{FFFD}'
+                && !(0xAC00..=0xD7AF).contains(&code) // stray Hangul
+                && !(0x4E00..=0x9FFF).contains(&code) // stray CJK unified
+                && !(0x3040..=0x30FF).contains(&code) // stray Kana
+        })
+        .collect();
+    filtered.trim().to_string()
+}
+
+fn split_into_chunks(text: &str, max_chars: usize) -> Vec<String> {
+    if text.chars().count() <= max_chars {
+        return vec![text.to_string()];
+    }
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    for line in text.split('\n') {
+        let line_len = line.chars().count();
+        if line_len > max_chars {
+            if !current.trim().is_empty() {
+                chunks.push(current.trim_end().to_string());
+                current.clear();
+            }
+            let mut slice_buf = String::new();
+            for word in line.split_whitespace() {
+                if !slice_buf.is_empty() && slice_buf.chars().count() + word.chars().count() + 1 > max_chars {
+                    chunks.push(slice_buf.clone());
+                    slice_buf.clear();
+                }
+                if !slice_buf.is_empty() {
+                    slice_buf.push(' ');
+                }
+                slice_buf.push_str(word);
+            }
+            if !slice_buf.is_empty() {
+                chunks.push(slice_buf);
+            }
+            continue;
+        }
+        if !current.is_empty() && current.chars().count() + line_len + 1 > max_chars {
+            chunks.push(current.trim_end().to_string());
+            current.clear();
+        }
+        current.push_str(line);
+        current.push('\n');
+    }
+    if !current.trim().is_empty() {
+        chunks.push(current.trim_end().to_string());
+    }
+    chunks
+}
+
+fn translate_single_chunk(text: &str, source_lang: &str, target_lang: &str, preserve_markers: bool) -> Result<String, String> {
+    if !has_translatable_letters(text) {
+        return Ok(text.to_string());
+    }
     let target_name = if target_lang == "ar" { "Arabic" } else { "English" };
     let source_name = if source_lang == "ar" { "Arabic" } else { "English" };
+    let marker_note = if preserve_markers {
+        " Keep every marker like [[B0]], [[B1]], [[B2]] on its own line EXACTLY unchanged in order."
+    } else {
+        ""
+    };
     let prompt = format!(
-        "Translate the following {source_name} text into {target_name}. Output ONLY the translation without any notes, quotes, or explanation. Preserve tokens like __HINT_SHIELD_0__ verbatim.\n\n{text}"
+        "Translate the following {source_name} text into {target_name}. Output ONLY the translation without any notes, quotes, or explanation. Preserve code, numbers, URLs, and tokens like __HINT_SHIELD_0__ verbatim.{marker_note}\n\n{text}"
     );
+    let max_tokens = ((text.chars().count() / 2) + 256).clamp(384, 1536);
 
     let payload = json!({
         "model": "hy-mt1.5-1.8b",
@@ -166,7 +245,7 @@ pub fn translate(text: &str, source_lang: &str, target_lang: &str) -> Result<Str
             { "role": "user", "content": prompt }
         ],
         "temperature": 0.1,
-        "max_tokens": 512,
+        "max_tokens": max_tokens,
         "stream": false
     });
     let body = serde_json::to_string(&payload).map_err(|e| format!("JSON serialize error: {e}"))?;
@@ -174,7 +253,7 @@ pub fn translate(text: &str, source_lang: &str, target_lang: &str) -> Result<Str
     let addr = llama_addr();
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
         .map_err(|e| format!("Failed connecting to llama-server: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(90)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 
     let http_req = format!(
@@ -198,11 +277,29 @@ pub fn translate(text: &str, source_lang: &str, target_lang: &str) -> Result<Str
     let content = parsed
         .pointer("/choices/0/message/content")
         .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
+        .map(|s| clean_llm_output(s, target_lang))
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "Empty translation returned by llama-server".to_string())?;
 
     Ok(content)
+}
+
+pub fn translate(text: &str, source_lang: &str, target_lang: &str) -> Result<String, String> {
+    if !has_translatable_letters(text) {
+        return Ok(text.to_string());
+    }
+    ensure_server_running()?;
+    let chunks = split_into_chunks(text, 950);
+    let mut out = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        out.push(translate_single_chunk(&chunk, source_lang, target_lang, false)?);
+    }
+    Ok(out.join("\n"))
+}
+
+pub fn translate_marked_batch(text: &str, source_lang: &str, target_lang: &str) -> Result<String, String> {
+    ensure_server_running()?;
+    translate_single_chunk(text, source_lang, target_lang, true)
 }
 
 #[allow(dead_code)]

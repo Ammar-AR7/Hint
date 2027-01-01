@@ -152,6 +152,35 @@ impl Database {
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS user_unigrams (
+                    word_norm TEXT PRIMARY KEY,
+                    display_word TEXT NOT NULL,
+                    count INTEGER NOT NULL DEFAULT 1,
+                    last_used INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_user_unigrams_norm ON user_unigrams(word_norm, count DESC);
+
+                CREATE TABLE IF NOT EXISTS user_bigrams (
+                    prev_norm TEXT NOT NULL,
+                    next_norm TEXT NOT NULL,
+                    display_next TEXT NOT NULL,
+                    count INTEGER NOT NULL DEFAULT 1,
+                    last_used INTEGER NOT NULL,
+                    PRIMARY KEY (prev_norm, next_norm)
+                );
+                CREATE INDEX IF NOT EXISTS idx_user_bigrams_prev ON user_bigrams(prev_norm, count DESC);
+
+                CREATE TABLE IF NOT EXISTS user_trigrams (
+                    prev2_norm TEXT NOT NULL,
+                    prev1_norm TEXT NOT NULL,
+                    next_norm TEXT NOT NULL,
+                    display_next TEXT NOT NULL,
+                    count INTEGER NOT NULL DEFAULT 1,
+                    last_used INTEGER NOT NULL,
+                    PRIMARY KEY (prev2_norm, prev1_norm, next_norm)
+                );
+                CREATE INDEX IF NOT EXISTS idx_user_trigrams_ctx ON user_trigrams(prev2_norm, prev1_norm, count DESC);
                 ",
             )
             .map_err(|e| format!("Failed initializing schema: {e}"))?;
@@ -567,6 +596,236 @@ impl Database {
                 "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 params![key, value],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+    }
+
+    /// Learns a clean word and its preceding 1-word / 2-word context locally in SQLite
+    /// for phone-keyboard-grade adaptive prediction.
+    pub fn record_typed_word(
+        &self,
+        prev2: Option<&str>,
+        prev1: Option<&str>,
+        word: &str,
+    ) -> Result<(), String> {
+        let disp = word.trim();
+        let char_len = disp.chars().count();
+        if !(2..=36).contains(&char_len) {
+            return Ok(());
+        }
+        // Skip digits and code-like tokens so we don't pollute personal vocabulary
+        if disp.chars().any(|c| {
+            c.is_ascii_digit()
+                || matches!(
+                    c,
+                    '{' | '}' | ';' | '(' | ')' | '[' | ']' | '/' | '\\' | '=' | '<' | '>' | ':' | '@'
+                )
+        }) {
+            return Ok(());
+        }
+        let norm = crate::dictionary::normalize_for_search(disp);
+        if norm.chars().count() < 2 {
+            return Ok(());
+        }
+        let now_ts = chrono::Utc::now().timestamp();
+
+        let p1_norm = prev1
+            .map(crate::dictionary::normalize_for_search)
+            .filter(|s| s.chars().count() >= 2 && s.chars().count() <= 36);
+        let p2_norm = prev2
+            .map(crate::dictionary::normalize_for_search)
+            .filter(|s| s.chars().count() >= 2 && s.chars().count() <= 36);
+
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO user_unigrams (word_norm, display_word, count, last_used)
+                 VALUES (?1, ?2, 1, ?3)
+                 ON CONFLICT(word_norm) DO UPDATE SET
+                    count = count + 1,
+                    display_word = excluded.display_word,
+                    last_used = excluded.last_used",
+                params![norm, disp, now_ts],
+            )
+            .map_err(|e| e.to_string())?;
+
+            if let Some(ref p1) = p1_norm {
+                conn.execute(
+                    "INSERT INTO user_bigrams (prev_norm, next_norm, display_next, count, last_used)
+                     VALUES (?1, ?2, ?3, 1, ?4)
+                     ON CONFLICT(prev_norm, next_norm) DO UPDATE SET
+                        count = count + 1,
+                        display_next = excluded.display_next,
+                        last_used = excluded.last_used",
+                    params![p1, norm, disp, now_ts],
+                )
+                .map_err(|e| e.to_string())?;
+
+                if let Some(ref p2) = p2_norm {
+                    conn.execute(
+                        "INSERT INTO user_trigrams (prev2_norm, prev1_norm, next_norm, display_next, count, last_used)
+                         VALUES (?1, ?2, ?3, ?4, 1, ?5)
+                         ON CONFLICT(prev2_norm, prev1_norm, next_norm) DO UPDATE SET
+                            count = count + 1,
+                            display_next = excluded.display_next,
+                            last_used = excluded.last_used",
+                        params![p2, p1, norm, disp, now_ts],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Queries personal trigrams -> bigrams -> unigrams (supports empty `prefix` right after Space
+    /// as well as non-empty prefix completion).
+    pub fn suggest_personal_words(
+        &self,
+        prev2: Option<&str>,
+        prev1: Option<&str>,
+        prefix: &str,
+        limit: usize,
+    ) -> Vec<String> {
+        let norm_prefix = crate::dictionary::normalize_for_search(prefix);
+        let p1_norm = prev1
+            .map(crate::dictionary::normalize_for_search)
+            .filter(|s| !s.is_empty());
+        let p2_norm = prev2
+            .map(crate::dictionary::normalize_for_search)
+            .filter(|s| !s.is_empty());
+
+        if norm_prefix.is_empty() && p1_norm.is_none() {
+            return Vec::new();
+        }
+        let upper = if norm_prefix.is_empty() {
+            String::new()
+        } else {
+            crate::dictionary::prefix_upper_bound(&norm_prefix)
+        };
+
+        self.with_conn(|conn| {
+            let mut out: Vec<String> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            let lim = (limit * 2).max(6) as i64;
+
+            // 1. Trigrams (prev2 + prev1 -> next)
+            if let (Some(ref p2), Some(ref p1)) = (&p2_norm, &p1_norm) {
+                let mut rows_vec: Vec<String> = Vec::new();
+                if norm_prefix.is_empty() {
+                    if let Ok(mut stmt) = conn.prepare(
+                        "SELECT display_next FROM user_trigrams
+                         WHERE prev2_norm = ?1 AND prev1_norm = ?2
+                         ORDER BY count DESC, last_used DESC LIMIT ?3",
+                    ) {
+                        if let Ok(rows) = stmt.query_map(params![p2, p1, lim], |r| r.get::<_, String>(0)) {
+                            rows_vec.extend(rows.flatten());
+                        }
+                    }
+                } else if let Ok(mut stmt) = conn.prepare(
+                    "SELECT display_next FROM user_trigrams
+                     WHERE prev2_norm = ?1 AND prev1_norm = ?2 AND next_norm >= ?3 AND next_norm < ?4
+                     ORDER BY count DESC, last_used DESC LIMIT ?5",
+                ) {
+                    if let Ok(rows) = stmt.query_map(params![p2, p1, norm_prefix, upper, lim], |r| r.get::<_, String>(0)) {
+                        rows_vec.extend(rows.flatten());
+                    }
+                }
+                for w in rows_vec {
+                    let key = crate::dictionary::normalize_for_search(&w);
+                    if seen.insert(key) {
+                        out.push(w);
+                        if out.len() >= limit {
+                            return Ok(out);
+                        }
+                    }
+                }
+            }
+
+            // 2. Bigrams (prev1 -> next)
+            if let Some(ref p1) = p1_norm {
+                let mut rows_vec: Vec<String> = Vec::new();
+                if norm_prefix.is_empty() {
+                    if let Ok(mut stmt) = conn.prepare(
+                        "SELECT display_next FROM user_bigrams
+                         WHERE prev_norm = ?1
+                         ORDER BY count DESC, last_used DESC LIMIT ?2",
+                    ) {
+                        if let Ok(rows) = stmt.query_map(params![p1, lim], |r| r.get::<_, String>(0)) {
+                            rows_vec.extend(rows.flatten());
+                        }
+                    }
+                } else if let Ok(mut stmt) = conn.prepare(
+                    "SELECT display_next FROM user_bigrams
+                     WHERE prev_norm = ?1 AND next_norm >= ?2 AND next_norm < ?3
+                     ORDER BY count DESC, last_used DESC LIMIT ?4",
+                ) {
+                    if let Ok(rows) = stmt.query_map(params![p1, norm_prefix, upper, lim], |r| r.get::<_, String>(0)) {
+                        rows_vec.extend(rows.flatten());
+                    }
+                }
+                for w in rows_vec {
+                    let key = crate::dictionary::normalize_for_search(&w);
+                    if seen.insert(key) {
+                        out.push(w);
+                        if out.len() >= limit {
+                            return Ok(out);
+                        }
+                    }
+                }
+            }
+
+            // 3. Unigrams (only when user typed a prefix)
+            if !norm_prefix.is_empty() {
+                let mut rows_vec: Vec<String> = Vec::new();
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT display_word FROM user_unigrams
+                     WHERE word_norm >= ?1 AND word_norm < ?2
+                     ORDER BY count DESC, last_used DESC LIMIT ?3",
+                ) {
+                    if let Ok(rows) = stmt.query_map(params![norm_prefix, upper, lim], |r| r.get::<_, String>(0)) {
+                        rows_vec.extend(rows.flatten());
+                    }
+                }
+                for w in rows_vec {
+                    let key = crate::dictionary::normalize_for_search(&w);
+                    if seen.insert(key) {
+                        out.push(w);
+                        if out.len() >= limit {
+                            return Ok(out);
+                        }
+                    }
+                }
+            }
+
+            Ok(out)
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn learned_typing_stats(&self) -> (usize, usize) {
+        self.with_conn(|conn| {
+            let unigrams: i64 = conn
+                .query_row("SELECT COUNT(*) FROM user_unigrams", [], |r| r.get(0))
+                .unwrap_or(0);
+            let bigrams: i64 = conn
+                .query_row("SELECT COUNT(*) FROM user_bigrams", [], |r| r.get(0))
+                .unwrap_or(0);
+            let trigrams: i64 = conn
+                .query_row("SELECT COUNT(*) FROM user_trigrams", [], |r| r.get(0))
+                .unwrap_or(0);
+            Ok((unigrams.max(0) as usize, (bigrams + trigrams).max(0) as usize))
+        })
+        .unwrap_or((0, 0))
+    }
+
+    pub fn clear_learned_typing(&self) -> Result<(), String> {
+        self.with_conn(|conn| {
+            conn.execute_batch(
+                "DELETE FROM user_unigrams;
+                 DELETE FROM user_bigrams;
+                 DELETE FROM user_trigrams;",
             )
             .map_err(|e| e.to_string())?;
             Ok(())

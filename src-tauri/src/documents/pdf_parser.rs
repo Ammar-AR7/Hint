@@ -8,6 +8,64 @@ pub struct PdfPageText {
     pub page_number: usize,
     pub text: String,
     pub needs_ocr: bool,
+    pub likely_arabic: bool,
+}
+
+/// Detects Arabic subset-CMap / visual-order glyph corruption commonly found in
+/// exported Arabic PDFs (e.g. `ةي(مLجلK تLقبLسملK` where Arabic letters are glued
+/// to ASCII `K/L/P/Q/S/&/'/(` or words start with `ة`).
+pub fn has_corrupted_arabic_cmap(text: &str) -> bool {
+    let is_ar = |c: char| {
+        let code = c as u32;
+        (0x0600..=0x06FF).contains(&code)
+            || (0x0750..=0x077F).contains(&code)
+            || (0xFB50..=0xFDFF).contains(&code)
+            || (0xFE70..=0xFEFF).contains(&code)
+    };
+    let is_glitch_ascii = |c: char| matches!(c, 'K' | 'L' | 'P' | 'Q' | 'S' | '&' | '\'' | '(' | ')');
+
+    let ar_total = text.chars().filter(|&c| is_ar(c)).count();
+    if ar_total < 8 {
+        return false;
+    }
+
+    let chars: Vec<char> = text.chars().collect();
+    let mut mixed_hits = 0usize;
+    for i in 0..chars.len() {
+        if is_glitch_ascii(chars[i]) {
+            let prev_ar = i > 0 && is_ar(chars[i - 1]);
+            let next_ar = i + 1 < chars.len() && is_ar(chars[i + 1]);
+            if prev_ar && next_ar {
+                mixed_hits += 1;
+            } else if prev_ar && matches!(chars[i], 'K' | 'L' | 'P' | 'Q' | 'S') {
+                mixed_hits += 1;
+            } else if next_ar && matches!(chars[i], '&' | 'K' | 'L' | 'P' | 'Q' | 'S') {
+                mixed_hits += 1;
+            }
+        }
+    }
+    if mixed_hits >= 4 {
+        return true;
+    }
+
+    let starts_with_ta_marbuta = text
+        .split_whitespace()
+        .filter(|w| w.chars().count() >= 3 && w.starts_with('ة'))
+        .count();
+    if starts_with_ta_marbuta >= 3 {
+        return true;
+    }
+    false
+}
+
+fn contains_arabic_chars(text: &str) -> bool {
+    text.chars().any(|c| {
+        let code = c as u32;
+        (0x0600..=0x06FF).contains(&code)
+            || (0x0750..=0x077F).contains(&code)
+            || (0xFB50..=0xFDFF).contains(&code)
+            || (0xFE70..=0xFEFF).contains(&code)
+    })
 }
 
 /// Pure-Rust PDF page text extractor supporting FlateDecode streams, literal
@@ -115,11 +173,14 @@ pub fn extract_pdf_pages(bytes: &[u8]) -> Result<Vec<PdfPageText>, String> {
             }
 
             let cleaned = clean_extracted_text(&page_text);
-            let needs_ocr = cleaned.chars().filter(|c| c.is_alphanumeric()).count() < 12;
+            let likely_arabic = contains_arabic_chars(&cleaned);
+            let needs_ocr = cleaned.chars().filter(|c| c.is_alphanumeric()).count() < 12
+                || has_corrupted_arabic_cmap(&cleaned);
             pages.push(PdfPageText {
                 page_number: idx + 1,
                 text: cleaned,
                 needs_ocr,
+                likely_arabic,
             });
         }
     }
@@ -141,10 +202,13 @@ pub fn extract_pdf_pages(bytes: &[u8]) -> Result<Vec<PdfPageText>, String> {
                     let extracted = extract_text_from_content_stream(&decoded, &cmap);
                     let cleaned = clean_extracted_text(&extracted);
                     if cleaned.chars().filter(|c| c.is_alphanumeric()).count() >= 12 {
+                        let likely_arabic = contains_arabic_chars(&cleaned);
+                        let needs_ocr = has_corrupted_arabic_cmap(&cleaned);
                         pages.push(PdfPageText {
                             page_number: pnum,
                             text: cleaned,
-                            needs_ocr: false,
+                            needs_ocr,
+                            likely_arabic,
                         });
                         pnum += 1;
                     }
@@ -158,6 +222,7 @@ pub fn extract_pdf_pages(bytes: &[u8]) -> Result<Vec<PdfPageText>, String> {
             page_number: 1,
             text: String::new(),
             needs_ocr: true,
+            likely_arabic: false,
         });
     }
 

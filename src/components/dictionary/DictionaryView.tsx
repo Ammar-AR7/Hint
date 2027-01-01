@@ -14,7 +14,7 @@ import {
 import { Badge, Button, Card, EmptyState, Input, cn } from '@/shared/ui';
 import { useAppStore } from '@/store/useAppStore';
 import { getTranslations } from '@/core/i18n';
-import { searchDictionary, speakText } from '@/hooks/useHintIpc';
+import { searchDictionary, speakText, useTtsCapabilities } from '@/hooks/useHintIpc';
 import type {
   DictionaryFilter,
   DictionaryMatchItem,
@@ -138,6 +138,7 @@ export const DictionaryView: React.FC = () => {
   const { language, pendingDictionaryQuery, setPendingDictionaryQuery, pushToast } =
     useAppStore();
   const t = getTranslations(language);
+  const ttsCaps = useTtsCapabilities();
 
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<DictionaryFilter>('all');
@@ -673,24 +674,21 @@ export const DictionaryView: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  const isAr = /[\u0600-\u06FF]/.test(result.dictionaryEntry!.word);
-                  void speakText(result.dictionaryEntry!.word, isAr ? 'ar' : 'en').then((ok) => {
-                    if (!ok && isAr) {
-                      pushToast(
-                        'لا يوجد صوت عربي مثبّت في Windows حالياً. أضفه من: الإعدادات ← الوقت واللغة ← الكلام ← إدارة الأصوات.',
-                        'warning'
-                      );
-                    }
-                  });
-                }}
-              >
-                <Volume2 className="w-3.5 h-3.5" />
-                {t.common.speak}
-              </Button>
+              {(() => {
+                const isAr = /[\u0600-\u06FF]/.test(result.dictionaryEntry!.word);
+                const canSpeak = isAr ? ttsCaps.hasArabic : ttsCaps.hasEnglish;
+                if (!canSpeak) return null;
+                return (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void speakText(result.dictionaryEntry!.word, isAr ? 'ar' : 'en')}
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    {t.common.speak}
+                  </Button>
+                );
+              })()}
               <Button
                 size="sm"
                 variant="ghost"

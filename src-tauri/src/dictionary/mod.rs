@@ -36,6 +36,8 @@ struct FreeDictSchema {
     has_senses_table: bool,
     has_compounds_table: bool,
     has_tail_token: bool,
+    has_word_freq: bool,
+    has_word_bigrams: bool,
 }
 
 struct FreeDictHandle {
@@ -95,12 +97,16 @@ fn inspect_schema(conn: &Connection) -> FreeDictSchema {
     let has_senses_table = table_exists("dict_senses");
     let has_compounds_table = table_exists("dict_compounds");
     let has_tail_token = has_compounds_table && has_col("dict_compounds", "tail_token");
+    let has_word_freq = table_exists("word_freq");
+    let has_word_bigrams = table_exists("word_bigrams");
 
     FreeDictSchema {
         has_enriched_cols,
         has_senses_table,
         has_compounds_table,
         has_tail_token,
+        has_word_freq,
+        has_word_bigrams,
     }
 }
 
@@ -215,7 +221,7 @@ fn fts_safe_phrase(s: &str) -> Option<String> {
     }
 }
 
-fn prefix_upper_bound(prefix: &str) -> String {
+pub(crate) fn prefix_upper_bound(prefix: &str) -> String {
     let mut chars: Vec<char> = prefix.chars().collect();
     while let Some(last) = chars.pop() {
         if let Some(next) = char::from_u32(last as u32 + 1) {
@@ -224,6 +230,121 @@ fn prefix_upper_bound(prefix: &str) -> String {
         }
     }
     format!("{prefix}\u{10FFFF}")
+}
+
+/// Real spoken-frequency prefix suggestions from `word_freq` (AR dialects/MSA + EN).
+pub fn suggest_words_from_freq_table(prefix: &str, limit: usize) -> Vec<String> {
+    let norm = normalize_for_search(prefix);
+    if norm.chars().count() < 2 {
+        return Vec::new();
+    }
+    let arabic = is_arabic_text(&norm);
+    let target_lang = if arabic { "ar" } else { "en" };
+
+    with_freedict(|conn, schema| {
+        if !schema.has_word_freq {
+            return Ok(Vec::new());
+        }
+        let mut results: Vec<(i64, String)> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut prefixes = vec![norm.clone()];
+        if arabic && !norm.starts_with("ال") {
+            prefixes.push(format!("ال{norm}"));
+        }
+        let mut stmt = conn.prepare(
+            "SELECT word, freq FROM word_freq
+             WHERE lang = ?1 AND word_norm >= ?2 AND word_norm < ?3
+             ORDER BY freq DESC
+             LIMIT ?4",
+        )?;
+        for (idx, p) in prefixes.iter().enumerate() {
+            let upper = prefix_upper_bound(p);
+            let rows = stmt.query_map(params![target_lang, p, upper, (limit * 2) as i64], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for row in rows.flatten() {
+                let (w, freq) = row;
+                let key = normalize_for_search(&w);
+                if seen.insert(key) {
+                    // Slight preference for direct prefix match over ال-prefixed match
+                    let adjusted = if idx == 0 { freq } else { (freq * 3) / 4 };
+                    results.push((adjusted, w));
+                }
+            }
+        }
+        results.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.chars().count().cmp(&b.1.chars().count())));
+        Ok(results.into_iter().take(limit).map(|(_, w)| w).collect())
+    })
+    .unwrap_or_default()
+}
+
+/// Context-aware next-word predictions from `word_bigrams` (supports 2-word and 1-word contexts,
+/// with optional prefix filtering).
+pub fn suggest_next_words_from_bigrams(
+    prev2: Option<&str>,
+    prev1: &str,
+    prefix: &str,
+    limit: usize,
+) -> Vec<String> {
+    let p1 = normalize_for_search(prev1);
+    if p1.is_empty() {
+        return Vec::new();
+    }
+    let norm_prefix = normalize_for_search(prefix);
+    let arabic = is_arabic_text(&p1) || is_arabic_text(&norm_prefix);
+    let target_lang = if arabic { "ar" } else { "en" };
+
+    let mut ctx_keys = Vec::new();
+    if let Some(p2_raw) = prev2 {
+        let p2 = normalize_for_search(p2_raw);
+        if !p2.is_empty() {
+            ctx_keys.push(format!("{p2} {p1}"));
+        }
+    }
+    ctx_keys.push(p1);
+
+    with_freedict(|conn, schema| {
+        if !schema.has_word_bigrams {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let lim = (limit * 2).max(6) as i64;
+        for ctx in ctx_keys {
+            let rows_vec: Vec<String> = if norm_prefix.is_empty() {
+                let mut stmt = conn.prepare(
+                    "SELECT next_word FROM word_bigrams
+                     WHERE lang = ?1 AND prev_norm = ?2
+                     ORDER BY score DESC LIMIT ?3",
+                )?;
+                let mapped = stmt.query_map(params![target_lang, ctx, lim], |r| r.get::<_, String>(0))?;
+                mapped.flatten().collect()
+            } else {
+                let upper = prefix_upper_bound(&norm_prefix);
+                let mut stmt = conn.prepare(
+                    "SELECT next_word FROM word_bigrams
+                     WHERE lang = ?1 AND prev_norm = ?2 AND next_norm >= ?3 AND next_norm < ?4
+                     ORDER BY score DESC LIMIT ?5",
+                )?;
+                let mapped = stmt.query_map(
+                    params![target_lang, ctx, norm_prefix, upper, lim],
+                    |r| r.get::<_, String>(0),
+                )?;
+                mapped.flatten().collect()
+            };
+            for w in rows_vec {
+                let key = normalize_for_search(&w);
+                if seen.insert(key) {
+                    out.push(w);
+                    if out.len() >= limit {
+                        return Ok(out);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    })
+    .unwrap_or_default()
 }
 
 /// Instant prefix suggestions from the 140K FreeDict SQLite DB (< 1ms via B-tree range scan).

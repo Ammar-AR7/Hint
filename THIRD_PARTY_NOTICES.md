@@ -29,6 +29,14 @@ The standalone SQLite dictionary database (`src-tauri/resources/hint_dict.db`) i
 - **Source:** Hand-authored compact table inside `scripts/enrich_dict_db.py` covering high-frequency English conjunctions, prepositions, determiners, pronouns, auxiliaries, and interjections omitted by WordNet (e.g., `and`, `the`, `in`, `hello`).
 - **License:** **MIT License** (Hint project).
 
+### 5. Spoken Word Frequency Lists (`word_freq` & `word_bigrams`)
+- **Source:** [hermitdave/FrequencyWords](https://github.com/hermitdave/FrequencyWords) (`2018/ar/ar_50k.txt` and `2018/en/en_50k.txt`, derived from OpenSubtitles), compiled by `scripts/build_freq_table.py` together with curated conversational Arabic/dialect boost lists.
+- **License:** **MIT License** (FrequencyWords repository scripts and packaging) / OpenSubtitles derived frequency counts.
+
+## Optional Offline Arabic TTS Runtime (Not Committed to Git)
+
+Hint supports local offline Arabic speech synthesis via [Piper TTS](https://github.com/rhasspy/piper) (**MIT License**) and the `ar_JO-kareem-medium` voice model from [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices). Binaries and ONNX voice models are excluded from Git and only bundled locally when present.
+
 ## Optional Local Language Models
 
 Hint does not commit model weights to Git. Users may load compatible open-weight models locally (such as Mozilla Firefox Translations / Bergamot, Helsinki-NLP OPUS-MT, Meta NLLB-200, or Tencent HY-MT1.5-1.8B GGUF) under their respective upstream licenses.

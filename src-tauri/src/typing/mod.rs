@@ -336,6 +336,20 @@ pub fn suggest_completions(
     input: &str,
     app_name_override: Option<&str>,
 ) -> SuggestionResult {
+    suggest_completions_with_context(db, input, None, None, app_name_override)
+}
+
+/// Phone-keyboard-grade ranking pipeline:
+///   - Empty `input` + `prev1`: Next-word prediction (personal trigrams/bigrams -> corpus bigrams)
+///   - Non-empty `input`: segmentation -> personal context/unigrams -> corpus bigrams
+///     -> (if len >= 2) custom glossary -> spoken word_freq -> built-in dialect trie -> FreeDict
+pub fn suggest_completions_with_context(
+    db: &Database,
+    input: &str,
+    prev2: Option<&str>,
+    prev1: Option<&str>,
+    app_name_override: Option<&str>,
+) -> SuggestionResult {
     let app_name = app_name_override
         .map(|s| s.to_string())
         .or_else(get_foreground_process_name);
@@ -358,7 +372,8 @@ pub fn suggest_completions(
         .get_setting("code_aware_mode")
         .unwrap_or_else(|| "auto_pause".into());
 
-    let code_detected = rule_mode == "code_only" || is_code_like(input);
+    let trimmed_input = input.trim();
+    let code_detected = rule_mode == "code_only" || is_code_like(trimmed_input);
     if rule_mode == "block" {
         return SuggestionResult {
             input: input.to_string(),
@@ -370,8 +385,7 @@ pub fn suggest_completions(
         };
     }
 
-    // If user enabled auto_pause and typed a code-like token, pause suggestions quietly
-    if code_aware_mode == "auto_pause" && is_code_like(input) && rule_mode != "code_only" {
+    if code_aware_mode == "auto_pause" && is_code_like(trimmed_input) && rule_mode != "code_only" {
         return SuggestionResult {
             input: input.to_string(),
             suggestions: Vec::new(),
@@ -382,62 +396,143 @@ pub fn suggest_completions(
         };
     }
 
-    let norm_input = dictionary::normalize_for_search(input);
-    let trie = global_trie();
-    let segmented = if word_segmentation_enabled {
-        trie.segment_word(input)
-    } else {
-        None
-    };
-
+    const MAX_SUGGESTIONS: usize = 4;
     let mut suggestions: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
+    let push_candidate = |list: &mut Vec<String>, seen_set: &mut HashSet<String>, cand: String| {
+        let clean = cand.trim();
+        if clean.is_empty() {
+            return;
+        }
+        // Never waste a slot repeating the exact typed string verbatim
+        // (still allow hamza/spelling upgrades like "اشتي" -> "أشتي"!)
+        if !trimmed_input.is_empty() && clean == trimmed_input {
+            return;
+        }
+        let key = dictionary::normalize_for_search(clean);
+        if key.is_empty() {
+            return;
+        }
+        if seen_set.insert(key) {
+            list.push(clean.to_string());
+        }
+    };
 
-    // 1. Custom Glossary terms matching prefix (highest priority)
-    if let Ok(glossary) = db.list_glossary() {
-        for g in glossary {
-            let gn = dictionary::normalize_for_search(&g.term);
-            if !norm_input.is_empty() && gn.starts_with(&norm_input) && gn != norm_input {
-                if seen.insert(gn) {
-                    suggestions.push(g.term);
-                    if suggestions.len() >= 5 {
+    // Case A: Next-word mode (right after Space, `input` is empty)
+    if trimmed_input.is_empty() {
+        if let Some(p1) = prev1.filter(|s| !s.trim().is_empty()) {
+            for w in db.suggest_personal_words(prev2, Some(p1), "", MAX_SUGGESTIONS) {
+                push_candidate(&mut suggestions, &mut seen, w);
+                if suggestions.len() >= MAX_SUGGESTIONS {
+                    break;
+                }
+            }
+            if suggestions.len() < MAX_SUGGESTIONS {
+                for w in dictionary::suggest_next_words_from_bigrams(prev2, p1, "", MAX_SUGGESTIONS)
+                {
+                    push_candidate(&mut suggestions, &mut seen, w);
+                    if suggestions.len() >= MAX_SUGGESTIONS {
                         break;
                     }
                 }
             }
         }
+        return SuggestionResult {
+            input: input.to_string(),
+            suggestions,
+            segmented: None,
+            code_detected,
+            app_name,
+            rule_mode,
+        };
     }
 
-    // 2. Normalized Trie (English + Arabic MSA + Yemeni/Gulf/Egyptian/Levantine dialects!)
-    for w in trie.prefix_lookup(input, 6) {
-        let wn = dictionary::normalize_for_search(&w);
-        if seen.insert(wn) {
-            suggestions.push(w);
-            if suggestions.len() >= 5 {
+    let norm_input = dictionary::normalize_for_search(trimmed_input);
+    let char_len = norm_input.chars().count();
+    let trie = global_trie();
+    let segmented = if word_segmentation_enabled && char_len >= 4 {
+        trie.segment_word(trimmed_input)
+    } else {
+        None
+    };
+
+    // 1. Word segmentation at slot 0 when detected
+    if let Some(ref seg) = segmented {
+        push_candidate(&mut suggestions, &mut seen, seg.clone());
+    }
+
+    // 2. Personal learned Trigrams -> Bigrams -> Unigrams (highest user personalization!)
+    if suggestions.len() < MAX_SUGGESTIONS {
+        for w in db.suggest_personal_words(prev2, prev1, trimmed_input, MAX_SUGGESTIONS * 2) {
+            push_candidate(&mut suggestions, &mut seen, w);
+            if suggestions.len() >= MAX_SUGGESTIONS {
                 break;
             }
         }
     }
 
-    // 3. FreeDict 140K SQLite dictionary (< 1ms)
-    if suggestions.len() < 5 && !code_detected {
-        let extra = dictionary::suggest_words_from_freedict(input, 8);
-        for w in extra {
-            let wn = dictionary::normalize_for_search(&w);
-            if seen.insert(wn) {
-                suggestions.push(w);
-                if suggestions.len() >= 5 {
+    // 3. Context-aware corpus bigrams/trigrams (works even after typing just 1 character!)
+    if suggestions.len() < MAX_SUGGESTIONS {
+        if let Some(p1) = prev1.filter(|s| !s.trim().is_empty()) {
+            for w in dictionary::suggest_next_words_from_bigrams(
+                prev2,
+                p1,
+                trimmed_input,
+                MAX_SUGGESTIONS * 2,
+            ) {
+                push_candidate(&mut suggestions, &mut seen, w);
+                if suggestions.len() >= MAX_SUGGESTIONS {
                     break;
                 }
             }
         }
     }
 
-    if let Some(ref seg) = segmented {
-        let sn = dictionary::normalize_for_search(seg);
-        if seen.insert(sn) {
-            suggestions.insert(0, seg.clone());
-            suggestions.truncate(5);
+    // Only query general prefix dictionaries once the user has typed >= 2 chars
+    if char_len >= 2 {
+        // 4. Custom Glossary matches
+        if suggestions.len() < MAX_SUGGESTIONS {
+            if let Ok(glossary) = db.list_glossary() {
+                for g in glossary {
+                    let gn = dictionary::normalize_for_search(&g.term);
+                    if gn.starts_with(&norm_input) && g.term.trim() != trimmed_input {
+                        push_candidate(&mut suggestions, &mut seen, g.term);
+                        if suggestions.len() >= MAX_SUGGESTIONS {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Real spoken frequency corpus (50K Arabic + Dialects + 50K English)
+        if suggestions.len() < MAX_SUGGESTIONS && !code_detected {
+            for w in dictionary::suggest_words_from_freq_table(trimmed_input, 12) {
+                push_candidate(&mut suggestions, &mut seen, w);
+                if suggestions.len() >= MAX_SUGGESTIONS {
+                    break;
+                }
+            }
+        }
+
+        // 6. Built-in Trie (extra dialect phrases & developer keywords)
+        if suggestions.len() < MAX_SUGGESTIONS {
+            for w in trie.prefix_lookup(trimmed_input, 8) {
+                push_candidate(&mut suggestions, &mut seen, w);
+                if suggestions.len() >= MAX_SUGGESTIONS {
+                    break;
+                }
+            }
+        }
+
+        // 7. FreeDict SQLite fallback only if still sparse
+        if suggestions.len() < MAX_SUGGESTIONS && !code_detected {
+            for w in dictionary::suggest_words_from_freedict(trimmed_input, 8) {
+                push_candidate(&mut suggestions, &mut seen, w);
+                if suggestions.len() >= MAX_SUGGESTIONS {
+                    break;
+                }
+            }
         }
     }
 

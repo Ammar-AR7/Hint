@@ -16,6 +16,7 @@ import {
   deleteHistoryItemBackend,
   speakText,
   toggleHistoryFavoriteBackend,
+  useTtsCapabilities,
 } from '@/hooks/useHintIpc';
 import type { HistorySource } from '@/types';
 
@@ -33,6 +34,7 @@ export const HistoryView: React.FC = () => {
     pushToast,
   } = useAppStore();
   const t = getTranslations(language);
+  const ttsCaps = useTtsCapabilities();
 
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<HistoryFilter>('all');
@@ -182,23 +184,16 @@ export const HistoryView: React.FC = () => {
                 >
                   <Copy className="w-3.5 h-3.5" />
                 </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    void speakText(item.translatedText, item.targetLang).then((ok) => {
-                      if (!ok && item.targetLang === 'ar') {
-                        pushToast(
-                          'لا يوجد صوت عربي مثبّت في Windows حالياً. أضفه من: الإعدادات ← الوقت واللغة ← الكلام.',
-                          'warning'
-                        );
-                      }
-                    });
-                  }}
-                  title={t.common.speak}
-                >
-                  <Volume2 className="w-3.5 h-3.5" />
-                </Button>
+                {(item.targetLang === 'ar' ? ttsCaps.hasArabic : ttsCaps.hasEnglish) && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void speakText(item.translatedText, item.targetLang)}
+                    title={t.common.speak}
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="ghost"

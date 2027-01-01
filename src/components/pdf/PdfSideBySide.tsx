@@ -4,11 +4,15 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Eye,
   FileText,
   FileUp,
   Info,
   Link2,
   Loader2,
+  Square,
+  Type,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -16,26 +20,38 @@ import { Badge, Button, Card, EmptyState, Switch, cn } from '@/shared/ui';
 import { useAppStore } from '@/store/useAppStore';
 import { getTranslations } from '@/core/i18n';
 import {
+  detectOppositeTargetLang,
   exportDocument,
   extractDocument,
   isTauriRuntime,
   readDocumentBytes,
-  translateText,
+  translateDocumentPage,
   type DocumentSegment,
 } from '@/hooks/useHintIpc';
 
 const SAMPLE_SEGMENTS: DocumentSegment[] = [
   {
     index: 1,
-    original: `# Hint Desktop — Architecture Overview\n\n1. Zero-Bloat Native Core\nHint relies on Windows native OCR (\`Windows.Media.Ocr\`) and Speech Synthesis (\`Windows.Media.SpeechSynthesis\`) to keep the installer lightweight and responsive.\n\n2. Smart Model Routing\nWhen a local language model is installed, Hint routes short lookups to the instant SQLite FTS cache while reserving larger tiers for technical documents.\n\n3. Code Shield\n- Inline code snippets wrapped in backticks are preserved verbatim.\n- Fenced code blocks and URLs never lose syntax integrity.`,
-    translated: `# تطبيق Hint لسطح المكتب — نظرة عامة على المعمارية\n\n1. نواة أصلية خفيفة بدون تضخم\nيعتمد Hint على محرك قراءة الصور الأصلي في Windows (\`Windows.Media.Ocr\`) ومحرك النطق الأصلي (\`Windows.Media.SpeechSynthesis\`) للحفاظ على مثبّت خفيف واستجابة فورية.\n\n2. التوجيه الذكي للنماذج\nعند تثبيت نموذج لغوي محلي، يوجّه Hint عمليات البحث القصيرة إلى ذاكرة SQLite FTS الفورية بينما يخصص الطبقات الأكبر للمستندات التقنية.\n\n3. درع الكود (Code Shield)\n- تُحفظ المقاطع البرمجية المحاطة بـ backticks كما هي تماماً.\n- الكتل البرمجية والروابط تحتفظ بسلامة صياغتها بالكامل.`,
+    original: `# Hint Desktop — Architecture Overview\n\n1. Zero-Bloat Native Core\nHint relies on Windows native OCR (\`Windows.Media.Ocr\`) and offline Piper Arabic TTS to keep the installer lightweight and responsive.\n\n2. Smart Model Routing\nWhen a local language model is installed, Hint routes short lookups to the instant SQLite FTS cache while reserving larger tiers for technical documents.\n\n3. Code Shield\n- Inline code snippets wrapped in backticks are preserved verbatim.\n- Fenced code blocks and URLs never lose syntax integrity.`,
+    translated: `# تطبيق Hint لسطح المكتب — نظرة عامة على المعمارية\n\n1. نواة أصلية خفيفة بدون تضخم\nيعتمد Hint على محرك قراءة الصور الأصلي في Windows (\`Windows.Media.Ocr\`) ومحرك النطق العربي المحلي Piper للحفاظ على مثبّت خفيف واستجابة فورية.\n\n2. التوجيه الذكي للنماذج\nعند تثبيت نموذج لغوي محلي، يوجّه Hint عمليات البحث القصيرة إلى ذاكرة SQLite FTS الفورية بينما يخصص الطبقات الأكبر للمستندات التقنية.\n\n3. درع الكود (Code Shield)\n- تُحفظ المقاطع البرمجية المحاطة بـ backticks كما هي تماماً.\n- الكتل البرمجية والروابط تحتفظ بسلامة صياغتها بالكامل.`,
   },
   {
     index: 2,
-    original: `## Multi-Domain Acronym Resolver\nTechnical and medical documents frequently contain ambiguous acronyms such as AI, OS, and PR. Hint groups meanings by domain so users immediately see the relevant translation.\n\n## Dual Export Options\n- Bilingual side-by-side layout for review and study.\n- Translated-only layout ready for distribution in Arabic RTL.`,
-    translated: `## محلّل الاختصارات متعدد المجالات\nتحتوي المستندات التقنية والطبية باستمرار على اختصارات متعددة المعاني مثل AI وOS وPR. يجمّع Hint المعاني حسب المجال ليصل المستخدم فوراً للترجمة الصحيحة.\n\n## خيارات التصدير المزدوج\n- وضع ثنائي اللغة للمراجعة والدراسة.\n- وضع النص المترجم فقط جاهزاً للنشر بالاتجاه العربي RTL.`,
+    original: `## Multi-Domain Acronym Resolver\nTechnical and medical documents frequently contain ambiguous acronyms such as AI, OS, and PR. Hint groups meanings by domain so users immediately see the relevant translation.\n\n## Dual Export Options\n- Alternating full-page visual bilingual export.\n- Translated-only layout preserving original colors and slide structure.`,
+    translated: `## محلّل الاختصارات متعدد المجالات\nتحتوي المستندات التقنية والطبية باستمرار على اختصارات متعددة المعاني مثل AI وOS وPR. يجمّع Hint المعاني حسب المجال ليصل المستخدم فوراً للترجمة الصحيحة.\n\n## خيارات التصدير المزدوج\n- تصدير متناوب صفحة أصلية تليها صفحة مترجمة بنفس التنسيق.\n- تصدير النسخة المترجمة فقط مع حفظ الألوان وتقسيم السلايدات.`,
   },
 ];
+
+function isArabicText(text: string): boolean {
+  let ar = 0;
+  let en = 0;
+  for (const ch of text.slice(0, 600)) {
+    const c = ch.charCodeAt(0);
+    if (c >= 0x0600 && c <= 0x06ff) ar += 1;
+    else if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) en += 1;
+  }
+  return ar >= en && ar > 0;
+}
 
 function renderInlineFormatting(text: string): React.ReactNode[] {
   const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
@@ -79,7 +95,7 @@ const FormattedDocumentBlock: React.FC<{
         codeLines.push(lines[i]);
         i += 1;
       }
-      i += 1; // skip closing fence
+      i += 1;
       nodes.push(
         <div
           key={`code-${i}`}
@@ -176,12 +192,15 @@ export const PdfSideBySide: React.FC = () => {
   const [fileType, setFileType] = useState<string>('');
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [segments, setSegments] = useState<DocumentSegment[]>([]);
+  const [targetLang, setTargetLang] = useState<'ar' | 'en'>('ar');
   const [notice, setNotice] = useState<string | null>(null);
   const [isSample, setIsSample] = useState(false);
   const [loading, setLoading] = useState(false);
   const [autoTranslating, setAutoTranslating] = useState(false);
   const [translatingProgress, setTranslatingProgress] = useState<{ done: number; total: number } | null>(null);
+  const [viewMode, setViewMode] = useState<'visual' | 'text'>('visual');
   const cancelAutoRef = useRef(false);
+  const jobIdRef = useRef(0);
 
   const [pageIdx, setPageIdx] = useState(0);
   const [zoom, setZoom] = useState(100);
@@ -190,11 +209,12 @@ export const PdfSideBySide: React.FC = () => {
   const [exportOpen, setExportOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const leftRef = useRef<HTMLDivElement>(null);
-  const rightRef = useRef<HTMLDivElement>(null);
+  const origScrollRef = useRef<HTMLDivElement>(null);
+  const trScrollRef = useRef<HTMLDivElement>(null);
+  const origPageRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const trPageRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const syncingRef = useRef(false);
 
-  // Clean up Blob URLs on unmount or replacement
   useEffect(() => {
     return () => {
       if (pdfUrl) URL.revokeObjectURL(pdfUrl);
@@ -208,13 +228,34 @@ export const PdfSideBySide: React.FC = () => {
     });
   };
 
+  const hasVisualPages = segments.some((s) => Boolean(s.page_image_base64));
+  const useVisual = viewMode === 'visual' && hasVisualPages;
+  const origDocIsAr = segments.length > 0 ? isArabicText(segments[0].original || '') : false;
+  const trDocIsAr = targetLang === 'ar';
+
+  const handleClearFile = () => {
+    cancelAutoRef.current = true;
+    jobIdRef.current += 1;
+    replacePdfUrl(null);
+    setFileName('');
+    setFileType('');
+    setSegments([]);
+    setNotice(null);
+    setIsSample(false);
+    setAutoTranslating(false);
+    setTranslatingProgress(null);
+    setPageIdx(0);
+  };
+
   const handleLoadSample = () => {
     replacePdfUrl(null);
     setFileName('Hint_Architecture_Sample.md');
     setFileType('md');
     setSegments(SAMPLE_SEGMENTS);
+    setTargetLang('ar');
     setPageIdx(0);
     setIsSample(true);
+    setViewMode('text');
     setNotice(
       language === 'ar'
         ? 'تم تحميل معاينة نموذجية توضيحية. يمكنك فتح ملف PDF أو DOCX أو PPTX أو TXT أو MD حقيقي من جهازك.'
@@ -222,14 +263,18 @@ export const PdfSideBySide: React.FC = () => {
     );
   };
 
-  const translatePagesSequentially = async (initial: DocumentSegment[], startIdx = 0) => {
+  const translatePagesSequentially = async (
+    initial: DocumentSegment[],
+    resolvedTarget: 'ar' | 'en',
+    startIdx = 0
+  ) => {
+    const jobId = ++jobIdRef.current;
     cancelAutoRef.current = false;
     setAutoTranslating(true);
     const total = initial.length;
     let done = initial.filter((s) => s.translated.trim().length > 0).length;
     setTranslatingProgress({ done, total });
 
-    // Translate active page first, then remaining pages in order
     const order: number[] = [];
     if (startIdx >= 0 && startIdx < total) order.push(startIdx);
     for (let i = 0; i < total; i++) {
@@ -237,32 +282,30 @@ export const PdfSideBySide: React.FC = () => {
     }
 
     const work = initial.map((s) => ({ ...s }));
-    const targetLang = language === 'ar' ? 'ar' : 'en';
 
     for (const idx of order) {
-      if (cancelAutoRef.current) break;
+      if (cancelAutoRef.current || jobIdRef.current !== jobId) break;
       const seg = work[idx];
       if (!seg.original.trim() || seg.translated.trim()) continue;
       try {
-        const res = await translateText({
-          text: seg.original,
-          sourceLang: 'auto',
-          targetLang,
-          source: 'doc',
-        });
-        work[idx] = { ...seg, translated: res.translatedText };
+        const updated = await translateDocumentPage(seg, resolvedTarget);
+        if (cancelAutoRef.current || jobIdRef.current !== jobId) break;
+        work[idx] = updated;
         setSegments([...work]);
         done += 1;
         setTranslatingProgress({ done, total });
       } catch {
-        // continue to next page cleanly
+        // continue cleanly to next page
       }
     }
-    setAutoTranslating(false);
+    if (jobIdRef.current === jobId) {
+      setAutoTranslating(false);
+    }
   };
 
   const loadLocalPath = async (path: string) => {
     cancelAutoRef.current = true;
+    jobIdRef.current += 1;
     setLoading(true);
     setIsSample(false);
     setTranslatingProgress(null);
@@ -289,14 +332,20 @@ export const PdfSideBySide: React.FC = () => {
 
       const preview = await extractDocument(path);
       const extracted = preview?.segments ?? [];
+      const oppTarget = detectOppositeTargetLang(extracted);
+      setTargetLang(oppTarget);
       setSegments(extracted);
       setNotice(preview?.notice ?? null);
+      if (extracted.some((s) => Boolean(s.page_image_base64))) {
+        setViewMode('visual');
+      } else {
+        setViewMode('text');
+      }
       pushToast(name, 'success');
 
       if (extracted.some((s) => s.original.trim().length > 0)) {
-        // Automatically start page-by-page translation in the background!
         setLoading(false);
-        void translatePagesSequentially(extracted, 0);
+        void translatePagesSequentially(extracted, oppTarget, 0);
         return;
       }
     } catch (err) {
@@ -339,8 +388,6 @@ export const PdfSideBySide: React.FC = () => {
       }
       return;
     }
-
-    // Browser fallback
     fileInputRef.current?.click();
   };
 
@@ -358,6 +405,7 @@ export const PdfSideBySide: React.FC = () => {
       if (ext === 'pdf') {
         replacePdfUrl(URL.createObjectURL(f));
         setSegments([{ index: 1, original: f.name, translated: '' }]);
+        setTargetLang('ar');
         setNotice(
           language === 'ar'
             ? 'تم عرض ملف PDF في العارض المدمج.'
@@ -370,18 +418,14 @@ export const PdfSideBySide: React.FC = () => {
           .split(/\n{2,}/)
           .map((s) => s.trim())
           .filter(Boolean);
-        setSegments(
-          parts.map((p, i) => ({
-            index: i + 1,
-            original: p,
-            translated: '',
-          }))
-        );
-        setNotice(
-          language === 'ar'
-            ? 'تم استخراج النص بنجاح. شغّل نسخة سطح المكتب للترجمة المحلية وحفظ الملفات.'
-            : 'Text extracted successfully.'
-        );
+        const segs = parts.map((p, i) => ({
+          index: i + 1,
+          original: p,
+          translated: '',
+        }));
+        setSegments(segs);
+        setTargetLang(detectOppositeTargetLang(segs));
+        setViewMode('text');
       }
       pushToast(f.name, 'success');
     } catch (err) {
@@ -391,10 +435,10 @@ export const PdfSideBySide: React.FC = () => {
     }
   };
 
-  const handleSyncScroll = (source: 'left' | 'right') => {
-    if (!syncedScroll || syncingRef.current || fileType === 'pdf') return;
-    const from = source === 'left' ? leftRef.current : rightRef.current;
-    const to = source === 'left' ? rightRef.current : leftRef.current;
+  const handleSyncScroll = (source: 'orig' | 'tr') => {
+    if (!syncedScroll || syncingRef.current) return;
+    const from = source === 'orig' ? origScrollRef.current : trScrollRef.current;
+    const to = source === 'orig' ? trScrollRef.current : origScrollRef.current;
     if (!from || !to) return;
     syncingRef.current = true;
     const ratio = from.scrollTop / Math.max(1, from.scrollHeight - from.clientHeight);
@@ -402,6 +446,13 @@ export const PdfSideBySide: React.FC = () => {
     requestAnimationFrame(() => {
       syncingRef.current = false;
     });
+  };
+
+  const jumpToPage = (nextIdx: number) => {
+    const clamped = Math.max(0, Math.min(segments.length - 1, nextIdx));
+    setPageIdx(clamped);
+    origPageRefs.current[clamped]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    trPageRefs.current[clamped]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const handleExport = async (
@@ -432,103 +483,244 @@ export const PdfSideBySide: React.FC = () => {
     }
   };
 
-  const currentSeg = segments[pageIdx] ?? null;
   const hasDocument = Boolean(fileName);
+  const scaleFactor = zoom / 100;
 
   const originalCard = (
-    <Card className="p-0 overflow-hidden flex flex-col min-h-[420px]">
-      <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] bg-slate-500/5 text-xs font-bold flex items-center justify-between">
+    <Card className="p-0 overflow-hidden flex flex-col max-h-[72vh] min-h-[460px]">
+      <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] bg-slate-500/5 text-xs font-bold flex items-center justify-between shrink-0">
         <span>{t.pdf.originalPane}</span>
         <div className="flex items-center gap-1.5">
           {fileType && <Badge variant="neutral">{fileType.toUpperCase()}</Badge>}
-          <Badge variant="neutral">LTR</Badge>
+          <Badge variant="neutral">{origDocIsAr ? 'RTL' : 'LTR'}</Badge>
         </div>
       </div>
-      {fileType === 'pdf' && pdfUrl ? (
+
+      {useVisual ? (
+        <div
+          ref={origScrollRef}
+          onScroll={() => handleSyncScroll('orig')}
+          className="flex-1 overflow-auto p-3 space-y-4 bg-slate-500/5"
+        >
+          {segments.map((seg, idx) => {
+            const aspect =
+              seg.page_width && seg.page_height
+                ? `${seg.page_width} / ${seg.page_height}`
+                : '16 / 9';
+            return (
+              <div
+                key={`orig-${seg.index}`}
+                ref={(el) => {
+                  origPageRefs.current[idx] = el;
+                }}
+                style={{ width: `${Math.max(100, scaleFactor * 100)}%` }}
+                className="mx-auto space-y-1.5"
+              >
+                <div className="flex items-center justify-between px-1 text-[10px] font-bold text-[var(--text-muted)]">
+                  <span>
+                    {language === 'ar' ? `صفحة / سلايد ${seg.index}` : `Page / Slide ${seg.index}`}
+                  </span>
+                </div>
+                {seg.page_image_base64 ? (
+                  <div
+                    className="relative w-full rounded-lg border border-[var(--border-subtle)] bg-white shadow-sm overflow-hidden"
+                    style={{ aspectRatio: aspect }}
+                  >
+                    <img
+                      src={`data:image/png;base64,${seg.page_image_base64}`}
+                      alt={`Original page ${seg.index}`}
+                      className="w-full h-full object-contain block pointer-events-none select-none"
+                    />
+                    {/* Transparent selectable text overlay matching source coordinates */}
+                    {(seg.layout_blocks ?? []).map((b) => (
+                      <div
+                        key={`orig-b-${seg.index}-${b.id}`}
+                        dir={isArabicText(b.original) ? 'rtl' : 'ltr'}
+                        style={{
+                          left: `${b.x_pct}%`,
+                          top: `${b.y_pct}%`,
+                          width: `${b.w_pct}%`,
+                          height: `${b.h_pct}%`,
+                          fontSize: `${Math.max(9, b.font_scale * 11)}px`,
+                        }}
+                        className="absolute text-transparent selection:bg-sky-400/35 selection:text-transparent leading-tight overflow-hidden select-text cursor-text"
+                      >
+                        {b.original}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+                    <FormattedDocumentBlock
+                      text={seg.original}
+                      dir={isArabicText(seg.original) ? 'rtl' : 'ltr'}
+                      fontSizePx={scaleFactor * 14}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : fileType === 'pdf' && pdfUrl ? (
         <iframe
           key={`${pdfUrl}-${zoom}`}
           src={`${pdfUrl}#zoom=${zoom}`}
           title={fileName}
           className="w-full flex-1 min-h-[460px] bg-white border-0"
         />
-      ) : currentSeg ? (
-        <div
-          ref={leftRef}
-          onScroll={() => handleSyncScroll('left')}
-          className="p-5 flex-1 overflow-y-auto"
-        >
-          <FormattedDocumentBlock
-            text={currentSeg.original}
-            dir="ltr"
-            fontSizePx={(zoom / 100) * 14}
-          />
-        </div>
       ) : (
-        <div className="flex-1 flex items-center justify-center p-6 text-xs text-[var(--text-muted)]">
-          {language === 'ar' ? 'لا يوجد محتوى أصلي محمّل' : 'No original document loaded'}
+        <div
+          ref={origScrollRef}
+          onScroll={() => handleSyncScroll('orig')}
+          className="p-4 flex-1 overflow-y-auto space-y-5"
+        >
+          {segments.map((seg, idx) => (
+            <div
+              key={`orig-txt-${seg.index}`}
+              ref={(el) => {
+                origPageRefs.current[idx] = el;
+              }}
+              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2"
+            >
+              <Badge variant="neutral">
+                {language === 'ar' ? `صفحة ${seg.index}` : `Page ${seg.index}`}
+              </Badge>
+              <FormattedDocumentBlock
+                text={seg.original}
+                dir={isArabicText(seg.original) ? 'rtl' : 'ltr'}
+                fontSizePx={scaleFactor * 14}
+              />
+            </div>
+          ))}
         </div>
       )}
     </Card>
   );
 
   const translatedCard = (
-    <Card className="p-0 overflow-hidden flex flex-col min-h-[420px]">
-      <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] bg-slate-500/5 text-xs font-bold flex items-center justify-between">
-        <span>{t.pdf.translatedPane}</span>
-        <Badge variant="primary">RTL</Badge>
+    <Card className="p-0 overflow-hidden flex flex-col max-h-[72vh] min-h-[460px]">
+      <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] bg-slate-500/5 text-xs font-bold flex items-center justify-between shrink-0">
+        <span>
+          {trDocIsAr
+            ? language === 'ar'
+              ? 'الترجمة العربية'
+              : 'Arabic Translation'
+            : language === 'ar'
+              ? 'الترجمة الإنجليزية'
+              : 'English Translation'}
+        </span>
+        <Badge variant="primary">{trDocIsAr ? 'RTL' : 'LTR'}</Badge>
       </div>
+
       <div
-        ref={rightRef}
-        onScroll={() => handleSyncScroll('right')}
-        className="p-5 flex-1 overflow-y-auto"
+        ref={trScrollRef}
+        onScroll={() => handleSyncScroll('tr')}
+        className="flex-1 overflow-auto p-3 space-y-4 bg-slate-500/5"
       >
-        {currentSeg && currentSeg.translated ? (
-          <FormattedDocumentBlock
-            text={currentSeg.translated}
-            dir={language === 'ar' ? 'rtl' : 'ltr'}
-            fontSizePx={(zoom / 100) * 14}
-          />
-        ) : (
-          <div className="space-y-3 text-xs text-[var(--text-muted)] leading-relaxed">
-            <div className="flex items-center justify-between gap-2">
-              <p className="font-semibold text-[var(--text-primary)]">
-                {autoTranslating
-                  ? language === 'ar'
-                    ? `جارٍ ترجمة الصفحة ${pageIdx + 1} تلقائياً...`
-                    : `Auto-translating page ${pageIdx + 1}...`
-                  : language === 'ar'
-                    ? 'لم تُترجم هذه الصفحة بعد.'
-                    : 'This page has not been translated yet.'}
-              </p>
-              {currentSeg?.original?.trim() && !autoTranslating && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void translatePagesSequentially(segments, pageIdx)}
+        {segments.map((seg, idx) => {
+          const aspect =
+            seg.page_width && seg.page_height
+              ? `${seg.page_width} / ${seg.page_height}`
+              : '16 / 9';
+          const blocks = seg.layout_blocks ?? [];
+          const hasVisualOverlay = useVisual && Boolean(seg.page_image_base64) && blocks.length > 0;
+
+          return (
+            <div
+              key={`tr-${seg.index}`}
+              ref={(el) => {
+                trPageRefs.current[idx] = el;
+              }}
+              style={{ width: `${Math.max(100, scaleFactor * 100)}%` }}
+              className="mx-auto space-y-1.5"
+            >
+              <div className="flex items-center justify-between px-1 text-[10px] font-bold text-[var(--text-muted)]">
+                <span>
+                  {trDocIsAr
+                    ? `صفحة / سلايد ${seg.index} (مترجم)`
+                    : `Page / Slide ${seg.index} (Translated)`}
+                </span>
+                {!seg.translated && autoTranslating && (
+                  <span className="inline-flex items-center gap-1 text-[var(--brand-primary)]">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    {language === 'ar' ? 'جارٍ الترجمة...' : 'Translating...'}
+                  </span>
+                )}
+              </div>
+
+              {hasVisualOverlay ? (
+                <div
+                  className="relative w-full rounded-lg border border-[var(--border-subtle)] bg-white shadow-sm overflow-hidden"
+                  style={{ aspectRatio: aspect, containerType: 'inline-size' }}
                 >
-                  {language === 'ar' ? 'ترجمة الآن' : 'Translate Now'}
-                </Button>
+                  <img
+                    src={`data:image/png;base64,${seg.page_image_base64}`}
+                    alt={`Translated page ${seg.index}`}
+                    className="w-full h-full object-contain block pointer-events-none select-none"
+                  />
+                  {blocks.map((b) => {
+                    const txt = b.translated?.trim() || b.original;
+                    const bRtl = isArabicText(txt);
+                    const fsCqw = Math.min(2.7, Math.max(0.92, b.font_scale * 1.25));
+                    return (
+                      <div
+                        key={`tr-b-${seg.index}-${b.id}`}
+                        dir={bRtl ? 'rtl' : 'ltr'}
+                        style={{
+                          left: `${b.x_pct}%`,
+                          top: `${b.y_pct}%`,
+                          width: `${b.w_pct}%`,
+                          height: `${b.h_pct}%`,
+                          backgroundColor: b.bg_hex || '#FFFFFF',
+                          color: b.text_hex || '#111827',
+                          fontWeight: b.is_heading ? 700 : 400,
+                          fontSize: `${fsCqw.toFixed(2)}cqw`,
+                          opacity: b.translated?.trim() ? 1 : 0.72,
+                        }}
+                        className="absolute rounded-[3px] px-1 py-0.5 leading-snug overflow-hidden break-words select-text flex items-start"
+                        title={b.original}
+                      >
+                        {txt}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+                  {seg.translated ? (
+                    <FormattedDocumentBlock
+                      text={seg.translated}
+                      dir={trDocIsAr ? 'rtl' : 'ltr'}
+                      fontSizePx={scaleFactor * 14}
+                    />
+                  ) : (
+                    <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+                      <span>
+                        {autoTranslating
+                          ? language === 'ar'
+                            ? `بانتظار ترجمة الصفحة ${seg.index}...`
+                            : `Waiting to translate page ${seg.index}...`
+                          : language === 'ar'
+                            ? 'لم تُترجم هذه الصفحة بعد.'
+                            : 'Not translated yet.'}
+                      </span>
+                      {seg.original.trim() && !autoTranslating && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void translatePagesSequentially(segments, targetLang, idx)}
+                        >
+                          {language === 'ar' ? 'ترجمة الآن' : 'Translate'}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
-            {currentSeg?.original?.trim() && (
-              <div className="p-3 rounded-xl border border-[var(--border-subtle)] bg-slate-500/5 space-y-1.5">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                  {language === 'ar' ? 'النص المستخرج (قبل الترجمة)' : 'Extracted Text'}
-                </div>
-                <FormattedDocumentBlock
-                  text={currentSeg.original}
-                  dir="ltr"
-                  fontSizePx={Math.max(12, (zoom / 100) * 13)}
-                />
-              </div>
-            )}
-            {notice && (
-              <div className="p-3 rounded-xl border border-[var(--brand-accent)]/35 bg-[var(--brand-accent)]/10 text-[var(--text-primary)]/85">
-                {notice}
-              </div>
-            )}
-          </div>
-        )}
+          );
+        })}
       </div>
     </Card>
   );
@@ -552,10 +744,21 @@ export const PdfSideBySide: React.FC = () => {
       <Card className="p-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
           <FileText className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
-          <span className="text-sm font-bold truncate max-w-[200px]">
+          <span className="text-sm font-bold truncate max-w-[180px]">
             {fileName || (language === 'ar' ? 'لم يتم اختيار ملف' : 'No file selected')}
           </span>
           {isSample && <Badge variant="warning">{t.pdf.sampleNotice}</Badge>}
+          {hasDocument && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={handleClearFile}
+              title={language === 'ar' ? 'إغلاق / تغيير الملف' : 'Close / change file'}
+              className="px-2 text-[var(--text-muted)] hover:text-rose-500"
+            >
+              <X className="w-3.5 h-3.5" />
+            </Button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -564,7 +767,37 @@ export const PdfSideBySide: React.FC = () => {
             {t.pdf.openFile}
           </Button>
 
-          {/* Swap Panes button */}
+          {hasVisualPages && (
+            <div className="inline-flex rounded-xl border border-[var(--border-subtle)] p-0.5 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setViewMode('visual')}
+                className={cn(
+                  'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg transition-colors',
+                  viewMode === 'visual'
+                    ? 'bg-[var(--brand-primary)] text-[var(--color-primary-foreground)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                )}
+              >
+                <Eye className="w-3 h-3" />
+                {language === 'ar' ? 'بنفس التنسيق' : 'Visual'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('text')}
+                className={cn(
+                  'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg transition-colors',
+                  viewMode === 'text'
+                    ? 'bg-[var(--brand-primary)] text-[var(--color-primary-foreground)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                )}
+              >
+                <Type className="w-3 h-3" />
+                {language === 'ar' ? 'نصي' : 'Text'}
+              </button>
+            </div>
+          )}
+
           <Button
             size="sm"
             variant="ghost"
@@ -577,13 +810,12 @@ export const PdfSideBySide: React.FC = () => {
             </span>
           </Button>
 
-          {/* Page / Segment Navigation */}
           {segments.length > 1 && (
             <div className="flex items-center gap-1 px-2 py-1 rounded-xl border border-[var(--border-subtle)] text-xs font-semibold">
               <button
                 type="button"
                 disabled={pageIdx === 0}
-                onClick={() => setPageIdx((p) => Math.max(0, p - 1))}
+                onClick={() => jumpToPage(pageIdx - 1)}
                 className="p-0.5 disabled:opacity-30"
                 aria-label={t.pdf.prevPage}
               >
@@ -595,7 +827,7 @@ export const PdfSideBySide: React.FC = () => {
               <button
                 type="button"
                 disabled={pageIdx >= segments.length - 1}
-                onClick={() => setPageIdx((p) => Math.min(segments.length - 1, p + 1))}
+                onClick={() => jumpToPage(pageIdx + 1)}
                 className="p-0.5 disabled:opacity-30"
                 aria-label={t.pdf.nextPage}
               >
@@ -604,7 +836,6 @@ export const PdfSideBySide: React.FC = () => {
             </div>
           )}
 
-          {/* Zoom */}
           <div className="flex items-center gap-1 px-2 py-1 rounded-xl border border-[var(--border-subtle)] text-xs font-semibold">
             <button
               type="button"
@@ -616,28 +847,26 @@ export const PdfSideBySide: React.FC = () => {
             <span className="w-10 text-center tabular-nums">{zoom}%</span>
             <button
               type="button"
-              onClick={() => setZoom((z) => Math.min(160, z + 10))}
+              onClick={() => setZoom((z) => Math.min(180, z + 10))}
               title={t.pdf.zoomIn}
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          {/* Synced Scroll toggle */}
           <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl border border-[var(--border-subtle)]">
             <Link2 className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
             <span className="text-xs font-semibold">{t.pdf.syncedScroll}</span>
             <Switch checked={syncedScroll} onChange={setSyncedScroll} />
           </div>
 
-          {/* Export dropdown */}
           <div className="relative">
             <Button size="sm" onClick={() => setExportOpen((o) => !o)} disabled={!hasDocument}>
               <Download className="w-3.5 h-3.5" />
               {t.pdf.exportMenu}
             </Button>
             {exportOpen && (
-              <div className="absolute end-0 mt-1.5 w-56 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl p-1.5 z-30 space-y-0.5 text-xs">
+              <div className="absolute end-0 mt-1.5 w-60 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl p-1.5 z-30 space-y-0.5 text-xs">
                 {(
                   [
                     ['bilingual', 'pdf', t.pdf.bilingualPdf],
@@ -670,34 +899,38 @@ export const PdfSideBySide: React.FC = () => {
             <span>
               {autoTranslating
                 ? language === 'ar'
-                  ? `جارٍ الترجمة التلقائية: ${translatingProgress.done} / ${translatingProgress.total} صفحة`
-                  : `Auto-translating: ${translatingProgress.done} / ${translatingProgress.total} pages`
+                  ? `جارٍ الترجمة التلقائية (${targetLang === 'ar' ? 'إلى العربية' : 'إلى الإنجليزية'}): ${translatingProgress.done} / ${translatingProgress.total} صفحة`
+                  : `Auto-translating (${targetLang.toUpperCase()}): ${translatingProgress.done} / ${translatingProgress.total} pages`
                 : language === 'ar'
                   ? `اكتملت ترجمة ${translatingProgress.done} / ${translatingProgress.total} صفحة`
                   : `Translated ${translatingProgress.done} / ${translatingProgress.total} pages`}
             </span>
           </div>
-          {autoTranslating ? (
-            <button
-              type="button"
-              onClick={() => {
-                cancelAutoRef.current = true;
-              }}
-              className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline"
-            >
-              {language === 'ar' ? 'إيقاف مؤقت' : 'Pause'}
-            </button>
-          ) : (
-            translatingProgress.done < translatingProgress.total && (
+          <div className="flex items-center gap-3">
+            {autoTranslating ? (
               <button
                 type="button"
-                onClick={() => void translatePagesSequentially(segments, pageIdx)}
-                className="text-xs font-bold text-[var(--brand-primary)] hover:underline"
+                onClick={() => {
+                  cancelAutoRef.current = true;
+                  setAutoTranslating(false);
+                }}
+                className="inline-flex items-center gap-1 text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline"
               >
-                {language === 'ar' ? 'متابعة الترجمة' : 'Resume'}
+                <Square className="w-3 h-3 fill-current" />
+                {language === 'ar' ? 'إيقاف الترجمة' : 'Stop'}
               </button>
-            )
-          )}
+            ) : (
+              translatingProgress.done < translatingProgress.total && (
+                <button
+                  type="button"
+                  onClick={() => void translatePagesSequentially(segments, targetLang, pageIdx)}
+                  className="text-xs font-bold text-[var(--brand-primary)] hover:underline"
+                >
+                  {language === 'ar' ? 'متابعة الترجمة' : 'Resume'}
+                </button>
+              )
+            )}
+          </div>
         </div>
       )}
 
@@ -708,7 +941,6 @@ export const PdfSideBySide: React.FC = () => {
         </div>
       )}
 
-      {/* Side-by-side viewer or clean empty state */}
       {!hasDocument ? (
         <Card className="flex-1 min-h-[380px] flex flex-col items-center justify-center p-8 gap-4">
           <EmptyState
@@ -720,8 +952,8 @@ export const PdfSideBySide: React.FC = () => {
             }
             description={
               language === 'ar'
-                ? 'يدعم ملفات PDF (معاينة مرئية مدمجة)، DOCX، PPTX، TXT، وMD مع إمكانية تبديل الجهتين والتصدير.'
-                : 'Supports PDF (built-in visual viewer), DOCX, PPTX, TXT, and MD with pane swapping and export.'
+                ? 'يدعم ملفات PDF (معاينة مطابقة للأصل بألوانه وتنسيقه وسلايداته)، DOCX، PPTX، TXT، وMD مع التصدير المتناوب.'
+                : 'Supports PDF (visual layout-preserving side-by-side preview), DOCX, PPTX, TXT, and MD with alternating export.'
             }
           />
           <div className="flex flex-wrap items-center gap-2">
@@ -735,7 +967,7 @@ export const PdfSideBySide: React.FC = () => {
           </div>
         </Card>
       ) : (
-        <div className={cn('grid grid-cols-1 lg:grid-cols-2 gap-4 flex-1 min-h-[420px]')}>
+        <div className={cn('grid grid-cols-1 lg:grid-cols-2 gap-4 flex-1 min-h-[460px]')}>
           {swapped ? (
             <>
               {translatedCard}

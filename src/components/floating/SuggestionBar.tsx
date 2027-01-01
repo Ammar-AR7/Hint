@@ -14,7 +14,10 @@ interface LiveSuggestionsPayload {
   active_index?: number;
   segmented?: boolean;
   code_detected?: boolean;
+  is_rtl?: boolean;
 }
+
+const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
 
 export const SuggestionBar: React.FC = () => {
   const { language } = useAppStore();
@@ -22,9 +25,10 @@ export const SuggestionBar: React.FC = () => {
 
   const [items, setItems] = useState<SuggestionItem[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [isRtl, setIsRtl] = useState(language === 'ar');
 
   const applyPayload = (payload: LiveSuggestionsPayload) => {
-    const rawList = (payload.suggestions ?? []).slice(0, 5);
+    const rawList = (payload.suggestions ?? []).slice(0, 4);
     const next: SuggestionItem[] = rawList.map((text, idx) => ({
       index: idx + 1,
       text,
@@ -35,6 +39,11 @@ export const SuggestionBar: React.FC = () => {
         : 'completion',
     }));
     setItems(next);
+    const detectedRtl =
+      typeof payload.is_rtl === 'boolean'
+        ? payload.is_rtl
+        : ARABIC_RE.test(payload.input || rawList[0] || '');
+    setIsRtl(detectedRtl);
     const idx =
       typeof payload.active_index === 'number' && payload.active_index >= 0
         ? Math.min(payload.active_index, Math.max(0, next.length - 1))
@@ -107,18 +116,20 @@ export const SuggestionBar: React.FC = () => {
 
   return (
     <div
-      dir={language === 'ar' ? 'rtl' : 'ltr'}
+      dir={isRtl ? 'rtl' : 'ltr'}
       style={{ background: 'transparent' }}
-      className="w-screen h-screen flex items-center justify-center p-1.5 bg-transparent overflow-hidden"
+      className="w-screen h-screen flex items-center justify-center p-1 bg-transparent overflow-hidden"
     >
-      <div className="inline-flex items-center gap-1 px-2 py-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-md text-[var(--text-primary)] max-w-full overflow-hidden">
+      <div
+        dir={isRtl ? 'rtl' : 'ltr'}
+        className="inline-flex items-center gap-1 px-2 py-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-md text-[var(--text-primary)] max-w-full overflow-hidden"
+      >
         {hasCode && (
           <span
             title={t.floating.codeAwareBadge}
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--brand-secondary)]/15 text-[var(--brand-secondary)] text-[10px] font-bold shrink-0"
           >
             <Code2 className="w-3 h-3" />
-            {t.floating.codeAwareBadge}
           </span>
         )}
         {hasSegmentation && (
@@ -127,7 +138,6 @@ export const SuggestionBar: React.FC = () => {
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--primary-soft)] text-[var(--brand-primary)] text-[10px] font-bold shrink-0"
           >
             <SplitSquareHorizontal className="w-3 h-3" />
-            {t.floating.segmentationBadge}
           </span>
         )}
 
@@ -148,7 +158,7 @@ export const SuggestionBar: React.FC = () => {
                 void handleSelect(item.text);
               }}
               className={cn(
-                'inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer',
+                'inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer shrink-0',
                 isActive
                   ? 'bg-[var(--brand-primary)] text-[var(--color-primary-foreground)] shadow-sm'
                   : 'text-[var(--text-primary)] hover:bg-[var(--primary-soft)]'
@@ -156,7 +166,7 @@ export const SuggestionBar: React.FC = () => {
             >
               <kbd
                 className={cn(
-                  'text-[9px] font-mono px-1 py-0.2 rounded leading-tight',
+                  'text-[9px] font-mono px-1 rounded leading-tight',
                   isActive
                     ? 'bg-black/20 text-[var(--color-primary-foreground)]'
                     : 'bg-slate-500/15 text-[var(--text-muted)]'
@@ -164,7 +174,7 @@ export const SuggestionBar: React.FC = () => {
               >
                 {isActive ? 'Tab' : `Alt+${idx + 1}`}
               </kbd>
-              <span dir="auto">{item.text}</span>
+              <span dir="auto" className="max-w-[130px] truncate">{item.text}</span>
             </button>
           );
         })}
@@ -172,11 +182,12 @@ export const SuggestionBar: React.FC = () => {
         {items.length > 1 && (
           <span
             title={
-              language === 'ar'
-                ? 'تنقل بين الاقتراحات بـ Alt+←→ ثم اضغط Tab أو Alt+رقم'
-                : 'Navigate with Alt+←→, accept with Tab or Alt+1..5'
+              isRtl
+                ? 'تنقل بالـ Alt+←→ (يسار للتالي، يمين للسابق) ثم Tab'
+                : 'Navigate with Alt+←→ then press Tab or Alt+1..4'
             }
-            className="ms-0.5 ps-1.5 border-s border-[var(--border-subtle)] text-[9px] font-mono text-[var(--text-muted)] shrink-0"
+            dir="ltr"
+            className="ms-0.5 ps-1.5 border-s border-[var(--border-subtle)] text-[9px] font-mono text-[var(--text-muted)] shrink-0 whitespace-nowrap"
           >
             Alt+←→
           </span>

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -6,6 +7,125 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::typing;
 use crate::window_mgr;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnchorKind {
+    Caret,
+    FocusedBox,
+    Cursor,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CaretAnchor {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub kind: AnchorKind,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ScreenRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// Maps physical arrow keys to logical pill index movement depending on RTL vs LTR.
+///   - LTR: Right -> +1 (next), Left -> -1 (prev)
+///   - RTL: Right -> -1 (prev, towards visual right start), Left -> +1 (next, towards visual left)
+pub fn map_arrow_delta(is_rtl: bool, is_right_arrow: bool) -> i32 {
+    if is_rtl {
+        if is_right_arrow { -1 } else { 1 }
+    } else if is_right_arrow {
+        1
+    } else {
+        -1
+    }
+}
+
+/// Computes a non-overlapping screen position for the floating suggestion bar relative to
+/// a caret, focused input box, or cursor anchor, flipping cleanly above when near bottom.
+pub fn compute_bar_position(
+    anchor: CaretAnchor,
+    bar_w: i32,
+    bar_h: i32,
+    work: ScreenRect,
+    is_rtl: bool,
+) -> (i32, i32) {
+    let gap = 10;
+    let max_x = (work.right - bar_w - 8).max(work.left + 8);
+    let min_y = work.top + 4;
+    let max_y = (work.bottom - bar_h - 4).max(min_y);
+
+    let raw_x = match anchor.kind {
+        AnchorKind::Caret => {
+            if is_rtl {
+                anchor.right - bar_w + 48
+            } else {
+                anchor.left - 16
+            }
+        }
+        AnchorKind::FocusedBox => {
+            if is_rtl {
+                anchor.right - bar_w
+            } else {
+                anchor.left
+            }
+        }
+        AnchorKind::Cursor => {
+            if is_rtl {
+                anchor.right - bar_w + 48
+            } else {
+                anchor.left
+            }
+        }
+    };
+
+    let raw_y = match anchor.kind {
+        AnchorKind::Caret => {
+            let below = anchor.bottom + gap;
+            if below + bar_h <= work.bottom - 4 {
+                below
+            } else {
+                // Flip cleanly above the caret line — never overlap typed text!
+                (anchor.top - bar_h - gap).max(min_y)
+            }
+        }
+        AnchorKind::FocusedBox => {
+            let box_h = (anchor.bottom - anchor.top).max(0);
+            let below = anchor.bottom + gap;
+            if box_h <= 260 && below + bar_h <= work.bottom - 4 {
+                below
+            } else if box_h <= 260 && anchor.top - bar_h - 8 >= min_y {
+                // Electron/chat inputs near bottom of screen: float cleanly ABOVE the input box!
+                anchor.top - bar_h - 8
+            } else {
+                (anchor.top - bar_h - 8).max(min_y)
+            }
+        }
+        AnchorKind::Cursor => {
+            let below = anchor.bottom + 24;
+            if below + bar_h <= work.bottom - 4 {
+                below
+            } else {
+                (anchor.top - bar_h - 20).max(min_y)
+            }
+        }
+    };
+
+    (raw_x.clamp(work.left + 8, max_x), raw_y.clamp(min_y, max_y))
+}
+
+fn text_has_arabic(s: &str) -> bool {
+    s.chars().any(|c| {
+        let code = c as u32;
+        (0x0600..=0x06FF).contains(&code)
+            || (0x0750..=0x077F).contains(&code)
+            || (0x08A0..=0x08FF).contains(&code)
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TypingDiagnostics {
@@ -35,18 +155,53 @@ struct DiagnosticsMeta {
 #[derive(Default)]
 struct TypingRuntime {
     prefix: String,
+    context_words: VecDeque<String>,
     suggestions: Vec<String>,
     selected_index: usize,
     last_segmented: bool,
     last_code_detected: bool,
+    last_is_rtl: bool,
     last_hwnd: isize,
     last_proc: Option<String>,
     last_proc_check: Option<std::time::Instant>,
     last_activity: Option<std::time::Instant>,
 }
 
+impl TypingRuntime {
+    fn push_context_word(&mut self, w: &str) {
+        for tok in w.split_whitespace() {
+            let clean = tok.trim();
+            if clean.chars().count() >= 2 && clean.chars().count() <= 36 {
+                self.context_words.push_back(clean.to_string());
+                while self.context_words.len() > 4 {
+                    self.context_words.pop_front();
+                }
+            }
+        }
+    }
+
+    fn prev_pair(&self) -> (Option<String>, Option<String>) {
+        let len = self.context_words.len();
+        let prev1 = len.checked_sub(1).and_then(|i| self.context_words.get(i).cloned());
+        let prev2 = len.checked_sub(2).and_then(|i| self.context_words.get(i).cloned());
+        (prev2, prev1)
+    }
+
+    fn clear_all(&mut self) {
+        self.prefix.clear();
+        self.context_words.clear();
+        self.suggestions.clear();
+        self.selected_index = 0;
+        self.last_activity = None;
+    }
+}
+
+const BAR_WIDTH: i32 = 620;
+const BAR_HEIGHT: i32 = 52;
+
 static SUGGESTIONS_VISIBLE: AtomicBool = AtomicBool::new(false);
 static HAS_PREFIX: AtomicBool = AtomicBool::new(false);
+static CURRENT_IS_RTL: AtomicBool = AtomicBool::new(false);
 static SUGGESTIONS_GEN: AtomicU64 = AtomicU64::new(0);
 static SUGGESTION_BAR_HWND: AtomicIsize = AtomicIsize::new(0);
 static LAST_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -155,17 +310,14 @@ pub fn diagnostics() -> TypingDiagnostics {
 }
 
 /// Lock-free hook entry point called from `WH_MOUSE_LL` on any mouse button down.
-/// Ignored if nothing is buffered/visible; otherwise forwarded to the worker thread,
-/// which skips clicks inside the suggestion bar rect so pill clicks still accept cleanly.
 pub fn reset_on_click(click_x: i32, click_y: i32) {
-    if !SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) && !HAS_PREFIX.load(Ordering::Relaxed) {
-        return;
-    }
     if let Some(tx) = EVENT_TX.get() {
-        let _ = tx.send(HookEvent::MouseClick {
-            x: click_x,
-            y: click_y,
-        });
+        if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) || HAS_PREFIX.load(Ordering::Relaxed) {
+            let _ = tx.send(HookEvent::MouseClick {
+                x: click_x,
+                y: click_y,
+            });
+        }
     }
 }
 
@@ -195,16 +347,13 @@ pub fn hide_suggestions(app: &AppHandle) {
     SUGGESTIONS_VISIBLE.store(false, Ordering::SeqCst);
     HAS_PREFIX.store(false, Ordering::SeqCst);
     if let Ok(mut rt) = runtime().lock() {
-        rt.prefix.clear();
-        rt.suggestions.clear();
-        rt.selected_index = 0;
-        rt.last_activity = None;
+        rt.clear_all();
     }
     hide_bar_window_guarded(app, hide_gen);
 }
 
 pub fn accept_suggestion(app: &AppHandle, chosen_text: Option<&str>) {
-    let (prefix_len, text_to_insert, target_hwnd) = {
+    let (prefix_len, text_to_insert, target_hwnd, prev2, prev1) = {
         let Ok(mut rt) = runtime().lock() else {
             return;
         };
@@ -220,13 +369,30 @@ pub fn accept_suggestion(app: &AppHandle, chosen_text: Option<&str>) {
             },
         };
         let plen = rt.prefix.chars().count();
+        let (p2, p1) = rt.prev_pair();
         let hwnd = LAST_TARGET_HWND.load(Ordering::SeqCst);
         rt.prefix.clear();
         rt.suggestions.clear();
         rt.selected_index = 0;
-        rt.last_activity = None;
-        (plen, selected, hwnd)
+        rt.last_activity = Some(std::time::Instant::now());
+        rt.push_context_word(&selected);
+        (plen, selected, hwnd, p2, p1)
     };
+
+    // Learn accepted word + context (skipping blocked apps)
+    if let Some(state) = app.try_state::<crate::AppState>() {
+        let is_blocked = diag_meta()
+            .lock()
+            .map(|m| m.last_rule_mode == "block")
+            .unwrap_or(false);
+        if !is_blocked {
+            if let Some(first_tok) = text_to_insert.split_whitespace().next() {
+                let _ = state
+                    .db
+                    .record_typed_word(prev2.as_deref(), prev1.as_deref(), first_tok);
+            }
+        }
+    }
 
     let hide_gen = SUGGESTIONS_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     SUGGESTIONS_VISIBLE.store(false, Ordering::SeqCst);
@@ -234,12 +400,19 @@ pub fn accept_suggestion(app: &AppHandle, chosen_text: Option<&str>) {
     record_diag_meta(None, None, Some(prefix_len), Some(0), None);
     hide_bar_window_guarded(app, hide_gen);
 
+    // When accepting a next-word suggestion right after Space (plen == 0), append trailing space
+    let insert_payload = if prefix_len == 0 {
+        format!("{text_to_insert} ")
+    } else {
+        text_to_insert
+    };
+
     #[cfg(target_os = "windows")]
     std::thread::spawn(move || {
-        send_completion_text(target_hwnd, prefix_len, &text_to_insert);
+        send_completion_text(target_hwnd, prefix_len, &insert_payload);
     });
     #[cfg(not(target_os = "windows"))]
-    let _ = (prefix_len, text_to_insert, target_hwnd);
+    let _ = (prefix_len, insert_payload, target_hwnd);
 }
 
 #[cfg(target_os = "windows")]
@@ -257,16 +430,14 @@ fn send_completion_text(target_hwnd: isize, backspaces: usize, text: &str) {
             let fg = GetForegroundWindow();
             if fg.0 as isize != target_hwnd {
                 let _ = SetForegroundWindow(HWND(target_hwnd as *mut _));
-                std::thread::sleep(std::time::Duration::from_millis(35));
+                std::thread::sleep(std::time::Duration::from_millis(30));
             } else {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::thread::sleep(std::time::Duration::from_millis(8));
             }
         } else {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(8));
         }
 
-        // Send backspaces as a separate batch first so Chrome/Electron/Notepad/Word
-        // never drop or reorder them against the Unicode insertion batch.
         if backspaces > 0 {
             let mut bs_inputs: Vec<INPUT> = Vec::with_capacity(backspaces * 2);
             for _ in 0..backspaces {
@@ -296,7 +467,7 @@ fn send_completion_text(target_hwnd: isize, backspaces: usize, text: &str) {
                 });
             }
             let _ = SendInput(&bs_inputs, std::mem::size_of::<INPUT>() as i32);
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            std::thread::sleep(std::time::Duration::from_millis(12));
         }
 
         let mut txt_inputs: Vec<INPUT> = Vec::with_capacity(text.len() * 2);
@@ -336,9 +507,21 @@ fn send_completion_text(target_hwnd: isize, backspaces: usize, text: &str) {
 #[cfg(target_os = "windows")]
 mod win_hook {
     use super::*;
-    use tauri::PhysicalPosition;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::Graphics::Gdi::{
+        ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    };
+    use windows::Win32::System::Ole::{
+        SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
+        SafeArrayUnaccessData,
+    };
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextPattern2,
+        UIA_TextPattern2Id, UIA_TextPatternId,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VK_BACK, VK_CAPITAL,
         VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LMENU, VK_LSHIFT,
@@ -350,10 +533,8 @@ mod win_hook {
         GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, PeekMessageW,
         SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx,
         GUITHREADINFO, GWL_EXSTYLE, HWND_TOPMOST, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE,
-        SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-        SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW,
+        SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+        WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
     const LLKHF_INJECTED_FLAG: u32 = 0x10;
@@ -378,33 +559,34 @@ mod win_hook {
         false
     }
 
-    fn clamp_to_virtual_screen(x: i32, y: i32, width: i32, height: i32) -> (i32, i32) {
+    fn get_monitor_work_area(x: i32, y: i32) -> ScreenRect {
         unsafe {
-            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-            let (left, top, sw, sh) = if vw > width + 16 && vh > height + 48 {
-                (vx, vy, vw, vh)
-            } else {
-                (
-                    0,
-                    0,
-                    GetSystemMetrics(SM_CXSCREEN).max(width + 16),
-                    GetSystemMetrics(SM_CYSCREEN).max(height + 48),
-                )
+            let hmon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
             };
-            let cx = x.clamp(left + 8, (left + sw - width - 8).max(left + 8));
-            let cy = y.clamp(top + 8, (top + sh - height - 48).max(top + 8));
-            (cx, cy)
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                return ScreenRect {
+                    left: mi.rcWork.left,
+                    top: mi.rcWork.top,
+                    right: mi.rcWork.right,
+                    bottom: mi.rcWork.bottom,
+                };
+            }
+            ScreenRect {
+                left: 0,
+                top: 0,
+                right: GetSystemMetrics(SM_CXSCREEN).max(BAR_WIDTH + 16),
+                bottom: GetSystemMetrics(SM_CYSCREEN).max(BAR_HEIGHT + 48),
+            }
         }
     }
 
-    fn clear_prefix_only() {
+    fn clear_all_state() {
         HAS_PREFIX.store(false, Ordering::SeqCst);
         if let Ok(mut rt) = runtime().lock() {
-            rt.prefix.clear();
-            rt.last_activity = None;
+            rt.clear_all();
         }
     }
 
@@ -427,7 +609,6 @@ mod win_hook {
     ) -> LRESULT {
         if code >= 0 && (wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN) {
             let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-            // Ignore synthetic SendInput events so we never loop on our own completions
             if (kb.flags.0 & LLKHF_INJECTED_FLAG) == 0 && kb.dwExtraInfo != HINT_SYNTHETIC_EXTRA_INFO {
                 EVENTS_RECEIVED.fetch_add(1, Ordering::Relaxed);
                 LAST_KEY_MS.store(now_epoch_ms(), Ordering::Relaxed);
@@ -440,25 +621,17 @@ mod win_hook {
                 let caps = key_toggled(VK_CAPITAL.0);
                 let win = key_down(VK_LWIN.0) || key_down(VK_RWIN.0);
 
-                // When suggestions bar is visible, support keyboard navigation & quick accept:
-                //   Alt+Right / Alt+Left -> cycle active suggestion
-                //   Alt+1..5             -> accept specific suggestion index immediately
-                //   Tab                  -> accept currently highlighted suggestion
                 if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) {
                     if alt && !ctrl && !win {
-                        if kb.vkCode == VK_RIGHT.0 as u32 {
+                        if kb.vkCode == VK_RIGHT.0 as u32 || kb.vkCode == VK_LEFT.0 as u32 {
+                            let is_rtl = CURRENT_IS_RTL.load(Ordering::Relaxed);
+                            let delta = map_arrow_delta(is_rtl, kb.vkCode == VK_RIGHT.0 as u32);
                             if let Some(tx) = EVENT_TX.get() {
-                                let _ = tx.send(HookEvent::MoveSelection(1));
+                                let _ = tx.send(HookEvent::MoveSelection(delta));
                             }
                             return LRESULT(1);
                         }
-                        if kb.vkCode == VK_LEFT.0 as u32 {
-                            if let Some(tx) = EVENT_TX.get() {
-                                let _ = tx.send(HookEvent::MoveSelection(-1));
-                            }
-                            return LRESULT(1);
-                        }
-                        if (0x31..=0x35).contains(&kb.vkCode) {
+                        if (0x31..=0x34).contains(&kb.vkCode) {
                             let idx = (kb.vkCode - 0x31) as usize;
                             if let Some(tx) = EVENT_TX.get() {
                                 let _ = tx.send(HookEvent::AcceptIndex(idx));
@@ -493,7 +666,90 @@ mod win_hook {
         CallNextHookEx(None, code, wparam, lparam)
     }
 
-    fn get_caret_screen_pos(fg_hwnd: HWND) -> (i32, i32) {
+    unsafe fn rect_from_safearray(psa: *mut windows::Win32::System::Com::SAFEARRAY) -> Option<CaretAnchor> {
+        if psa.is_null() {
+            return None;
+        }
+        let lb = SafeArrayGetLBound(psa, 1).ok()?;
+        let ub = SafeArrayGetUBound(psa, 1).ok()?;
+        let count = ub - lb + 1;
+        let mut res = None;
+        if count >= 4 {
+            let mut ptr = std::ptr::null_mut();
+            if SafeArrayAccessData(psa, &mut ptr).is_ok() && !ptr.is_null() {
+                let vals = std::slice::from_raw_parts(ptr as *const f64, count as usize);
+                // Use the last rect if multiple rects exist (caret end of selection)
+                let base = if count >= 8 { (count as usize / 4 - 1) * 4 } else { 0 };
+                let x = vals[base];
+                let y = vals[base + 1];
+                let w = vals[base + 2];
+                let h = vals[base + 3];
+                if x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && h > 4.0 && h < 200.0 {
+                    res = Some(CaretAnchor {
+                        left: x.round() as i32,
+                        top: y.round() as i32,
+                        right: (x + w.max(2.0)).round() as i32,
+                        bottom: (y + h).round() as i32,
+                        kind: AnchorKind::Caret,
+                    });
+                }
+                let _ = SafeArrayUnaccessData(psa);
+            }
+        }
+        let _ = SafeArrayDestroy(psa);
+        res
+    }
+
+    fn get_uia_caret_anchor(uia: &IUIAutomation) -> Option<CaretAnchor> {
+        unsafe {
+            let elem = uia.GetFocusedElement().ok()?;
+            // 1) TextPattern2::GetCaretRange (Chrome, Edge, Electron, VS Code, Antigravity)
+            if let Ok(tp2) = elem.GetCurrentPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id)
+            {
+                let mut is_active = windows::core::BOOL(0);
+                if let Ok(range) = tp2.GetCaretRange(&mut is_active) {
+                    if let Ok(psa) = range.GetBoundingRectangles() {
+                        if let Some(anchor) = rect_from_safearray(psa) {
+                            return Some(anchor);
+                        }
+                    }
+                }
+            }
+            // 2) TextPattern::GetSelection
+            if let Ok(tp) = elem.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
+                if let Ok(arr) = tp.GetSelection() {
+                    let len = arr.Length().unwrap_or(0);
+                    if len > 0 {
+                        if let Ok(range) = arr.GetElement(0) {
+                            if let Ok(psa) = range.GetBoundingRectangles() {
+                                if let Some(anchor) = rect_from_safearray(psa) {
+                                    return Some(anchor);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // 3) Focused input element bounding box (float cleanly ABOVE bottom-of-screen chat boxes!)
+            if let Ok(r) = elem.CurrentBoundingRectangle() {
+                let w = r.right - r.left;
+                let h = r.bottom - r.top;
+                if w > 30 && h > 16 && h <= 260 {
+                    return Some(CaretAnchor {
+                        left: r.left,
+                        top: r.top,
+                        right: r.right,
+                        bottom: r.bottom,
+                        kind: AnchorKind::FocusedBox,
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    fn get_caret_anchor(fg_hwnd: HWND, uia: Option<&IUIAutomation>) -> CaretAnchor {
+        // Tier 1: Win32 native caret (Notepad, Word, Win32 Edit controls)
         unsafe {
             let mut pid = 0u32;
             let tid = GetWindowThreadProcessId(fg_hwnd, Some(&mut pid));
@@ -505,17 +761,44 @@ mod win_hook {
                 && !gui.hwndCaret.0.is_null()
                 && (gui.rcCaret.right > gui.rcCaret.left || gui.rcCaret.bottom > gui.rcCaret.top)
             {
-                let mut pt = POINT {
+                let mut tl = POINT {
                     x: gui.rcCaret.left,
-                    y: gui.rcCaret.bottom + 4,
+                    y: gui.rcCaret.top,
                 };
-                if ClientToScreen(gui.hwndCaret, &mut pt).as_bool() {
-                    return (pt.x, pt.y);
+                let mut br = POINT {
+                    x: gui.rcCaret.right,
+                    y: gui.rcCaret.bottom,
+                };
+                if ClientToScreen(gui.hwndCaret, &mut tl).as_bool()
+                    && ClientToScreen(gui.hwndCaret, &mut br).as_bool()
+                {
+                    return CaretAnchor {
+                        left: tl.x,
+                        top: tl.y,
+                        right: br.x.max(tl.x + 2),
+                        bottom: br.y.max(tl.y + 16),
+                        kind: AnchorKind::Caret,
+                    };
                 }
             }
         }
+
+        // Tier 2: Windows UI Automation (Electron, Chrome, Edge, VS Code, Antigravity)
+        if let Some(u) = uia {
+            if let Some(anchor) = get_uia_caret_anchor(u) {
+                return anchor;
+            }
+        }
+
+        // Tier 3: Mouse cursor fallback
         let cursor = window_mgr::get_cursor_position();
-        (cursor.x, cursor.y + 24)
+        CaretAnchor {
+            left: cursor.x,
+            top: cursor.y,
+            right: cursor.x + 2,
+            bottom: cursor.y + 2,
+            kind: AnchorKind::Cursor,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -550,8 +833,6 @@ mod win_hook {
                 hkl = GetKeyboardLayout(0);
             }
 
-            // Build keyboard state directly instead of calling GetKeyboardState() on a
-            // background worker thread that has no attached input queue.
             let mut state = [0u8; 256];
             if shift {
                 state[VK_SHIFT.0 as usize] = 0x80;
@@ -611,14 +892,33 @@ mod win_hook {
             if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) {
                 hide_suggestions(app);
             } else if HAS_PREFIX.load(Ordering::Relaxed) {
-                clear_prefix_only();
+                clear_all_state();
             }
         }
     }
 
+    fn learn_word_if_allowed(app: &AppHandle, prev2: Option<&str>, prev1: Option<&str>, word: &str, rule_mode: &str) {
+        if rule_mode == "block" || word.trim().chars().count() < 2 {
+            return;
+        }
+        if let Some(state) = app.try_state::<crate::AppState>() {
+            let _ = state.db.record_typed_word(prev2, prev1, word);
+        }
+    }
+
     fn worker_loop(rx: mpsc::Receiver<HookEvent>) {
+        // Initialize COM once on the typing worker thread for UI Automation caret tracking
+        let uia: Option<IUIAutomation> = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
+        };
+
+        let mut pending_event: Option<HookEvent> = None;
+
         loop {
-            let ev = if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed)
+            let ev = if let Some(p) = pending_event.take() {
+                p
+            } else if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed)
                 || HAS_PREFIX.load(Ordering::Relaxed)
             {
                 match rx.recv_timeout(POLL_TICK) {
@@ -650,7 +950,7 @@ mod win_hook {
                 if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) {
                     hide_suggestions(app);
                 } else if HAS_PREFIX.load(Ordering::Relaxed) {
-                    clear_prefix_only();
+                    clear_all_state();
                 }
                 continue;
             }
@@ -658,7 +958,6 @@ mod win_hook {
             match ev {
                 HookEvent::AcceptActive => {
                     accept_suggestion(app, None);
-                    continue;
                 }
                 HookEvent::AcceptIndex(idx) => {
                     let chosen = runtime()
@@ -668,7 +967,6 @@ mod win_hook {
                     if let Some(text) = chosen {
                         accept_suggestion(app, Some(&text));
                     }
-                    continue;
                 }
                 HookEvent::MoveSelection(delta) => {
                     let snapshot = {
@@ -689,6 +987,7 @@ mod win_hook {
                             next,
                             rt.last_segmented,
                             rt.last_code_detected,
+                            rt.last_is_rtl,
                         )
                     };
                     push_suggestions_selection_update(
@@ -698,11 +997,10 @@ mod win_hook {
                         snapshot.2,
                         snapshot.3,
                         snapshot.4,
+                        snapshot.5,
                     );
-                    continue;
                 }
                 HookEvent::MouseClick { x, y } => {
-                    // Ignore clicks inside the suggestion bar rect so pill clicks accept cleanly
                     if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) && is_point_in_suggestion_bar(x, y)
                     {
                         continue;
@@ -710,9 +1008,8 @@ mod win_hook {
                     if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) {
                         hide_suggestions(app);
                     } else if HAS_PREFIX.load(Ordering::Relaxed) {
-                        clear_prefix_only();
+                        clear_all_state();
                     }
-                    continue;
                 }
                 HookEvent::Key {
                     vk,
@@ -725,7 +1022,6 @@ mod win_hook {
                     caps,
                     win,
                 } => {
-                    // Ignore bare modifier presses (especially Alt so user can hold Alt+Arrow/1..5!)
                     let is_bare_modifier = matches!(
                         vk as u16,
                         x if x == VK_MENU.0
@@ -739,36 +1035,11 @@ mod win_hook {
                     if is_bare_modifier {
                         continue;
                     }
-                    // Navigation, other modifiers, or Escape/Enter/Space reset buffer
                     if ctrl || alt || win {
                         if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) {
                             hide_suggestions(app);
                         } else {
-                            clear_prefix_only();
-                        }
-                        continue;
-                    }
-
-                    let reset_key = matches!(
-                        vk as u16,
-                        x if x == VK_SPACE.0
-                            || x == VK_RETURN.0
-                            || x == VK_ESCAPE.0
-                            || x == VK_LEFT.0
-                            || x == VK_RIGHT.0
-                            || x == VK_UP.0
-                            || x == VK_DOWN.0
-                            || x == VK_HOME.0
-                            || x == VK_END.0
-                            || x == VK_PRIOR.0
-                            || x == VK_NEXT.0
-                            || x == VK_DELETE.0
-                    );
-                    if reset_key {
-                        if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) {
-                            hide_suggestions(app);
-                        } else {
-                            clear_prefix_only();
+                            clear_all_state();
                         }
                         continue;
                     }
@@ -779,7 +1050,6 @@ mod win_hook {
                     }
                     let fg_val = fg_hwnd.0 as isize;
                     let sb_hwnd = SUGGESTION_BAR_HWND.load(Ordering::Relaxed);
-                    // Never overwrite target HWND or prefix when suggestion-bar itself is foreground
                     if sb_hwnd != 0 && fg_val == sb_hwnd {
                         continue;
                     }
@@ -793,17 +1063,14 @@ mod win_hook {
                     }
                     LAST_TARGET_HWND.store(fg_val, Ordering::SeqCst);
 
-                    // Check foreground process name (cached for 350ms to stay ultra-light)
                     let proc_name = {
                         let Ok(mut rt) = runtime().lock() else {
                             continue;
                         };
                         if rt.last_hwnd != fg_val {
-                            rt.prefix.clear();
-                            rt.suggestions.clear();
+                            rt.clear_all();
                             rt.last_hwnd = fg_val;
                             rt.last_proc_check = None;
-                            rt.last_activity = None;
                             HAS_PREFIX.store(false, Ordering::SeqCst);
                         }
                         let stale = rt
@@ -820,6 +1087,96 @@ mod win_hook {
                         record_diag_meta(Some(p.clone()), None, None, None, None);
                     }
 
+                    let current_rule = diag_meta()
+                        .lock()
+                        .map(|m| m.last_rule_mode.clone())
+                        .unwrap_or_default();
+
+                    // Space: learn finished word + push to rolling context + trigger next-word predictions!
+                    if vk == VK_SPACE.0 as u32 {
+                        let (finished, prev2, prev1, has_ctx) = {
+                            let Ok(mut rt) = runtime().lock() else {
+                                continue;
+                            };
+                            let (p2, p1) = rt.prev_pair();
+                            let w = std::mem::take(&mut rt.prefix);
+                            if !w.is_empty() {
+                                rt.push_context_word(&w);
+                            }
+                            rt.last_activity = Some(std::time::Instant::now());
+                            (w, p2, p1, !rt.context_words.is_empty())
+                        };
+                        HAS_PREFIX.store(false, Ordering::SeqCst);
+                        if !finished.is_empty() {
+                            learn_word_if_allowed(
+                                app,
+                                prev2.as_deref(),
+                                prev1.as_deref(),
+                                &finished,
+                                &current_rule,
+                            );
+                        }
+                        if has_ctx && current_rule != "block" {
+                            // Coalesce if user already started typing the next word!
+                            if let Ok(next_ev) = rx.try_recv() {
+                                pending_event = Some(next_ev);
+                                continue;
+                            }
+                            update_suggestions_ui(
+                                app,
+                                fg_hwnd,
+                                uia.as_ref(),
+                                "",
+                                proc_name.as_deref(),
+                            );
+                        } else if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) {
+                            hide_suggestions_keep_context(app);
+                        }
+                        continue;
+                    }
+
+                    // Enter: learn current word, then reset sentence context cleanly
+                    if vk == VK_RETURN.0 as u32 {
+                        let (finished, prev2, prev1) = {
+                            let Ok(mut rt) = runtime().lock() else {
+                                continue;
+                            };
+                            let (p2, p1) = rt.prev_pair();
+                            let w = rt.prefix.clone();
+                            rt.clear_all();
+                            (w, p2, p1)
+                        };
+                        if !finished.is_empty() {
+                            learn_word_if_allowed(
+                                app,
+                                prev2.as_deref(),
+                                prev1.as_deref(),
+                                &finished,
+                                &current_rule,
+                            );
+                        }
+                        hide_suggestions(app);
+                        continue;
+                    }
+
+                    let reset_key = matches!(
+                        vk as u16,
+                        x if x == VK_ESCAPE.0
+                            || x == VK_LEFT.0
+                            || x == VK_RIGHT.0
+                            || x == VK_UP.0
+                            || x == VK_DOWN.0
+                            || x == VK_HOME.0
+                            || x == VK_END.0
+                            || x == VK_PRIOR.0
+                            || x == VK_NEXT.0
+                            || x == VK_DELETE.0
+                    );
+                    if reset_key {
+                        hide_suggestions(app);
+                        continue;
+                    }
+
                     if vk == VK_BACK.0 as u32 {
                         let prefix_now = {
                             let Ok(mut rt) = runtime().lock() else {
@@ -834,7 +1191,21 @@ mod win_hook {
                             rt.prefix.clone()
                         };
                         HAS_PREFIX.store(!prefix_now.is_empty(), Ordering::SeqCst);
-                        update_suggestions_ui(app, fg_hwnd, &prefix_now, proc_name.as_deref());
+                        // Burst coalesce
+                        if let Ok(next_ev) = rx.try_recv() {
+                            if matches!(next_ev, HookEvent::Key { .. }) {
+                                pending_event = Some(next_ev);
+                                continue;
+                            }
+                            pending_event = Some(next_ev);
+                        }
+                        update_suggestions_ui(
+                            app,
+                            fg_hwnd,
+                            uia.as_ref(),
+                            &prefix_now,
+                            proc_name.as_deref(),
+                        );
                         continue;
                     }
 
@@ -843,6 +1214,7 @@ mod win_hook {
                     ) else {
                         continue;
                     };
+
                     if text.chars().all(is_word_char) {
                         let prefix_now = {
                             let Ok(mut rt) = runtime().lock() else {
@@ -857,15 +1229,52 @@ mod win_hook {
                             rt.prefix.clone()
                         };
                         HAS_PREFIX.store(!prefix_now.is_empty(), Ordering::SeqCst);
-                        update_suggestions_ui(app, fg_hwnd, &prefix_now, proc_name.as_deref());
-                    } else if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) {
+
+                        // Burst coalescing: if more keystrokes are already queued, process them first
+                        // so UIA caret query + bar repositioning jumps directly to the latest position!
+                        if let Ok(next_ev) = rx.try_recv() {
+                            let keep_coalescing = matches!(
+                                next_ev,
+                                HookEvent::Key {
+                                    ctrl: false,
+                                    alt: false,
+                                    win: false,
+                                    ..
+                                }
+                            );
+                            pending_event = Some(next_ev);
+                            if keep_coalescing {
+                                continue;
+                            }
+                        }
+
+                        update_suggestions_ui(
+                            app,
+                            fg_hwnd,
+                            uia.as_ref(),
+                            &prefix_now,
+                            proc_name.as_deref(),
+                        );
+                    } else if text.chars().any(|c| matches!(c, '.' | '!' | '?' | '؟' | '\n')) {
                         hide_suggestions(app);
                     } else {
-                        clear_prefix_only();
+                        hide_suggestions_keep_context(app);
                     }
                 }
             }
         }
+    }
+
+    fn hide_suggestions_keep_context(app: &AppHandle) {
+        let hide_gen = SUGGESTIONS_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        SUGGESTIONS_VISIBLE.store(false, Ordering::SeqCst);
+        HAS_PREFIX.store(false, Ordering::SeqCst);
+        if let Ok(mut rt) = runtime().lock() {
+            rt.prefix.clear();
+            rt.suggestions.clear();
+            rt.selected_index = 0;
+        }
+        hide_bar_window_guarded(app, hide_gen);
     }
 
     fn push_suggestions_selection_update(
@@ -875,6 +1284,7 @@ mod win_hook {
         active_index: usize,
         segmented: bool,
         code_detected: bool,
+        is_rtl: bool,
     ) {
         if !SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) {
             return;
@@ -885,6 +1295,7 @@ mod win_hook {
             "active_index": active_index,
             "segmented": segmented,
             "code_detected": code_detected,
+            "is_rtl": is_rtl,
         });
         let json_str = payload
             .to_string()
@@ -908,25 +1319,38 @@ mod win_hook {
     fn update_suggestions_ui(
         app: &AppHandle,
         fg_hwnd: HWND,
+        uia: Option<&IUIAutomation>,
         prefix: &str,
         proc_name: Option<&str>,
     ) {
-        if prefix.chars().count() < 2 {
+        let (prev2, prev1) = runtime()
+            .lock()
+            .map(|rt| rt.prev_pair())
+            .unwrap_or((None, None));
+        let prefix_len = prefix.chars().count();
+
+        if prefix_len == 0 && prev1.is_none() {
+            hide_suggestions_keep_context(app);
+            return;
+        }
+        if prefix_len == 1 && prev1.is_none() {
             record_diag_meta(proc_name.map(str::to_string), Some(prefix), None, Some(0), None);
             if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) {
-                let hide_gen = SUGGESTIONS_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-                SUGGESTIONS_VISIBLE.store(false, Ordering::SeqCst);
-                if let Ok(mut rt) = runtime().lock() {
-                    rt.suggestions.clear();
-                }
-                hide_bar_window_guarded(app, hide_gen);
+                hide_suggestions_keep_context(app);
             }
             return;
         }
+
         let Some(state) = app.try_state::<crate::AppState>() else {
             return;
         };
-        let res = typing::suggest_completions(&state.db, prefix, proc_name);
+        let res = typing::suggest_completions_with_context(
+            &state.db,
+            prefix,
+            prev2.as_deref(),
+            prev1.as_deref(),
+            proc_name,
+        );
         record_diag_meta(
             res.app_name.clone().or_else(|| proc_name.map(str::to_string)),
             Some(prefix),
@@ -935,32 +1359,40 @@ mod win_hook {
             Some(&res.rule_mode),
         );
         if res.rule_mode == "block" || res.suggestions.is_empty() {
-            let hide_gen = SUGGESTIONS_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-            SUGGESTIONS_VISIBLE.store(false, Ordering::SeqCst);
-            if let Ok(mut rt) = runtime().lock() {
-                rt.suggestions.clear();
-            }
-            hide_bar_window_guarded(app, hide_gen);
+            hide_suggestions_keep_context(app);
             return;
         }
+
+        let is_rtl = text_has_arabic(prefix)
+            || res
+                .suggestions
+                .first()
+                .map(|s| text_has_arabic(s))
+                .unwrap_or(false);
+        CURRENT_IS_RTL.store(is_rtl, Ordering::SeqCst);
 
         if let Ok(mut rt) = runtime().lock() {
             rt.suggestions = res.suggestions.clone();
             rt.selected_index = 0;
             rt.last_segmented = res.segmented.is_some();
             rt.last_code_detected = res.code_detected;
+            rt.last_is_rtl = is_rtl;
             rt.last_activity = Some(std::time::Instant::now());
         }
         let show_gen = SUGGESTIONS_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         SUGGESTIONS_VISIBLE.store(true, Ordering::SeqCst);
 
-        let (x, y) = get_caret_screen_pos(fg_hwnd);
+        let anchor = get_caret_anchor(fg_hwnd, uia);
+        let work = get_monitor_work_area(anchor.left, anchor.bottom);
+        let (cx, cy) = compute_bar_position(anchor, BAR_WIDTH, BAR_HEIGHT, work, is_rtl);
+
         let payload = serde_json::json!({
             "input": prefix,
             "suggestions": res.suggestions,
             "active_index": 0,
             "segmented": res.segmented.is_some(),
             "code_detected": res.code_detected,
+            "is_rtl": is_rtl,
         });
         let json_str = payload
             .to_string()
@@ -969,15 +1401,12 @@ mod win_hook {
         let app_eval = app.clone();
         let app_emit = app.clone();
         let _ = app.run_on_main_thread(move || {
-            // Generation + visibility guard ensures a delayed ShowWindow never overrides hide
             if SUGGESTIONS_GEN.load(Ordering::SeqCst) != show_gen
                 || !SUGGESTIONS_VISIBLE.load(Ordering::SeqCst)
             {
                 return;
             }
             if let Some(win) = app_eval.get_webview_window(window_mgr::WIN_SUGGESTION_BAR) {
-                let (cx, cy) = clamp_to_virtual_screen(x, y, 460, 56);
-                let _ = win.set_position(PhysicalPosition::new(cx, cy));
                 if let Ok(raw_hwnd) = win.hwnd() {
                     let hwnd_val = raw_hwnd.0 as isize;
                     SUGGESTION_BAR_HWND.store(hwnd_val, Ordering::SeqCst);
@@ -995,14 +1424,15 @@ mod win_hook {
                             return;
                         }
                         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                        // Atomic move + z-order update (no SWP_NOMOVE!) so fast typing tracks caret immediately
                         let _ = SetWindowPos(
                             hwnd,
                             Some(HWND_TOPMOST),
+                            cx,
+                            cy,
                             0,
                             0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                         );
                     }
                 } else {

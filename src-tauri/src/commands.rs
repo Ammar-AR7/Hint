@@ -9,7 +9,7 @@ use crate::models::{self, ModelManifest, ModelTierInfo};
 use crate::ocr::{self, OcrResult};
 use crate::shortcuts::{self, GlobalShortcutsConfig, GlobalShortcutsStatus};
 use crate::translator::{self, TranslateRequest, TranslateResponse};
-use crate::tts::{self, TtsSpeakResult, TtsVoiceInfo};
+use crate::tts::{self, TtsCapabilities, TtsSpeakResult, TtsVoiceInfo};
 use crate::typing::{self, hook::TypingDiagnostics, SuggestionResult};
 use crate::window_mgr;
 use crate::AppState;
@@ -309,6 +309,20 @@ pub async fn translate_document(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn translate_document_page(
+    app: AppHandle,
+    segment: DocumentSegment,
+    target_lang: String,
+) -> Result<DocumentSegment, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        documents::translate_document_page(&state.db, segment, &target_lang)
+    })
+    .await
+    .map_err(|e| format!("Page translation task failed: {e}"))?
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn export_document(
     segments: Vec<DocumentSegment>,
     dest_path: String,
@@ -336,8 +350,22 @@ pub fn tts_list_voices() -> Vec<TtsVoiceInfo> {
 }
 
 #[tauri::command]
-pub fn tts_speak(text: String, lang: Option<String>) -> TtsSpeakResult {
-    tts::speak_text(&text, lang.as_deref())
+pub fn get_tts_capabilities() -> TtsCapabilities {
+    tts::get_capabilities()
+}
+
+#[tauri::command]
+pub async fn tts_speak(text: String, lang: Option<String>) -> TtsSpeakResult {
+    tauri::async_runtime::spawn_blocking(move || tts::speak_text(&text, lang.as_deref()))
+        .await
+        .unwrap_or_else(|e| TtsSpeakResult {
+            spoken: false,
+            voice_used: None,
+            bytes_synthesized: 0,
+            engine: "none".into(),
+            audio_base64: None,
+            error: Some(format!("TTS task failed: {e}")),
+        })
 }
 
 // --- Typing Assistant ---
@@ -354,6 +382,23 @@ pub fn suggest_typing(
 #[tauri::command]
 pub fn get_typing_diagnostics() -> TypingDiagnostics {
     typing::hook::diagnostics()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LearnedTypingStats {
+    pub words: usize,
+    pub pairs: usize,
+}
+
+#[tauri::command]
+pub fn get_learned_typing_stats(state: State<'_, AppState>) -> LearnedTypingStats {
+    let (words, pairs) = state.db.learned_typing_stats();
+    LearnedTypingStats { words, pairs }
+}
+
+#[tauri::command]
+pub fn clear_learned_typing(state: State<'_, AppState>) -> Result<(), String> {
+    state.db.clear_learned_typing()
 }
 
 #[tauri::command]

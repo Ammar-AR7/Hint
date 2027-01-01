@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type {
   AcronymEntry,
@@ -880,32 +881,132 @@ function pickBestVoice(
   return matching[0];
 }
 
+let activeTtsAudio: HTMLAudioElement | null = null;
+
+export interface TtsCapabilities {
+  hasArabic: boolean;
+  hasEnglish: boolean;
+  arabicEngine?: string;
+  englishEngine?: string;
+}
+
+let cachedTtsCaps: TtsCapabilities | null = null;
+
+export async function getTtsCapabilities(force = false): Promise<TtsCapabilities> {
+  if (cachedTtsCaps && !force) return cachedTtsCaps;
+
+  let backendHasAr = false;
+  let backendHasEn = false;
+  let arabicEngine: string | undefined;
+  let englishEngine: string | undefined;
+
+  if (isTauriRuntime()) {
+    try {
+      const raw = await invoke<{
+        has_arabic?: boolean;
+        has_english?: boolean;
+        arabic_engine?: string | null;
+        english_engine?: string | null;
+      }>('get_tts_capabilities');
+      backendHasAr = Boolean(raw.has_arabic);
+      backendHasEn = Boolean(raw.has_english);
+      arabicEngine = raw.arabic_engine ?? undefined;
+      englishEngine = raw.english_engine ?? undefined;
+    } catch {
+      // ignore
+    }
+  }
+
+  let webHasAr = false;
+  let webHasEn = false;
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    const voices = await loadVoicesAsync();
+    webHasAr = Boolean(pickBestVoice(voices, 'ar'));
+    webHasEn = Boolean(pickBestVoice(voices, 'en'));
+  }
+
+  cachedTtsCaps = {
+    hasArabic: backendHasAr || webHasAr,
+    hasEnglish: backendHasEn || webHasEn,
+    arabicEngine: arabicEngine ?? (webHasAr ? 'Web Speech' : undefined),
+    englishEngine: englishEngine ?? (webHasEn ? 'Web Speech' : undefined),
+  };
+  return cachedTtsCaps;
+}
+
+export function useTtsCapabilities(): TtsCapabilities {
+  const [caps, setCaps] = useState<TtsCapabilities>(
+    cachedTtsCaps ?? { hasArabic: false, hasEnglish: true }
+  );
+  useEffect(() => {
+    let active = true;
+    void getTtsCapabilities().then((res) => {
+      if (active) setCaps(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+  return caps;
+}
+
 export async function speakText(text: string, lang: 'ar' | 'en'): Promise<boolean> {
   const clean = text.trim();
   if (!clean) return false;
 
+  // Stop any currently playing Web Speech or Piper WAV audio
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
+    } catch {
+      // ignore
+    }
+  }
+  if (activeTtsAudio) {
+    try {
+      activeTtsAudio.pause();
+      activeTtsAudio.currentTime = 0;
+    } catch {
+      // ignore
+    }
+    activeTtsAudio = null;
+  }
+
+  // Prefer local offline Piper TTS for Arabic when installed
+  if (lang === 'ar' && isTauriRuntime()) {
+    try {
+      const res = await invoke<{
+        spoken?: boolean;
+        audio_base64?: string | null;
+      }>('tts_speak', { text: clean, lang: 'ar' });
+      if (res.audio_base64) {
+        const audio = new Audio(`data:audio/wav;base64,${res.audio_base64}`);
+        activeTtsAudio = audio;
+        audio.onended = () => {
+          if (activeTtsAudio === audio) activeTtsAudio = null;
+        };
+        await audio.play();
+        return true;
+      }
+      if (res.spoken) return true;
+    } catch (err) {
+      console.warn('[Hint TTS] Piper Arabic speak failed:', err);
+    }
+  }
+
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
       const voices = await loadVoicesAsync();
       const matched = pickBestVoice(voices, lang);
 
-      // Avoid garbled output: do NOT feed Arabic text to an English-only Desktop voice
+      // Avoid garbled output: never feed Arabic text into an English-only voice
       if (lang === 'ar' && !matched) {
-        if (isTauriRuntime()) {
-          try {
-            await invoke('tts_speak', { text: clean, lang });
-          } catch {
-            // ignore
-          }
-        }
         return false;
       }
 
       const utter = new SpeechSynthesisUtterance(clean);
       utter.lang = matched?.lang || (lang === 'ar' ? 'ar-SA' : 'en-GB');
       if (matched) utter.voice = matched;
-      // Slightly slower & crisp rate for single words / dictionary lookups
       const wordCount = clean.split(/\s+/).length;
       utter.rate = wordCount <= 2 ? 0.86 : 0.94;
       utter.pitch = 1.0;
@@ -917,10 +1018,10 @@ export async function speakText(text: string, lang: 'ar' | 'en'): Promise<boolea
     }
   }
 
-  if (isTauriRuntime()) {
+  if (lang === 'en' && isTauriRuntime()) {
     try {
-      await invoke('tts_speak', { text: clean, lang });
-      return true;
+      const res = await invoke<{ spoken?: boolean }>('tts_speak', { text: clean, lang });
+      return Boolean(res.spoken);
     } catch (err) {
       console.warn('[Hint IPC] tts_speak failed:', err);
     }
@@ -1010,10 +1111,49 @@ export async function getTypingDiagnostics(): Promise<TypingDiagnostics | null> 
   return null;
 }
 
+export async function getLearnedTypingStats(): Promise<{ words: number; pairs: number } | null> {
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<{ words: number; pairs: number }>('get_learned_typing_stats');
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function clearLearnedTyping(): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      await invoke('clear_learned_typing');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export interface PageLayoutBlock {
+  id: number;
+  x_pct: number;
+  y_pct: number;
+  w_pct: number;
+  h_pct: number;
+  original: string;
+  translated: string;
+  bg_hex: string;
+  text_hex: string;
+  font_scale: number;
+  is_heading: boolean;
+}
+
 export interface DocumentSegment {
   index: number;
   original: string;
   translated: string;
+  page_width?: number | null;
+  page_height?: number | null;
+  page_image_base64?: string | null;
+  layout_blocks?: PageLayoutBlock[];
 }
 
 export interface DocumentPreviewResult {
@@ -1022,6 +1162,47 @@ export interface DocumentPreviewResult {
   segments: DocumentSegment[];
   total_segments: number;
   notice?: string | null;
+}
+
+export function detectOppositeTargetLang(
+  segments: Array<{ original: string }>
+): 'ar' | 'en' {
+  let arCount = 0;
+  let enCount = 0;
+  for (const s of segments) {
+    const sample = s.original.slice(0, 1200);
+    for (const ch of sample) {
+      const code = ch.charCodeAt(0);
+      if (code >= 0x0600 && code <= 0x06ff) arCount += 1;
+      else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) enCount += 1;
+    }
+  }
+  return arCount >= enCount && arCount > 0 ? 'en' : 'ar';
+}
+
+export async function translateDocumentPage(
+  segment: DocumentSegment,
+  targetLang: 'ar' | 'en' | 'auto'
+): Promise<DocumentSegment> {
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<DocumentSegment>('translate_document_page', {
+        segment,
+        target_lang: targetLang,
+      });
+    } catch (err) {
+      console.warn('[Hint IPC] translate_document_page failed:', err);
+    }
+  }
+  const fallbackTarget =
+    targetLang === 'auto' ? detectOppositeTargetLang([segment]) : targetLang;
+  const res = await translateText({
+    text: segment.original,
+    sourceLang: 'auto',
+    targetLang: fallbackTarget,
+    source: 'doc',
+  });
+  return { ...segment, translated: res.translatedText };
 }
 
 export async function readDocumentBytes(path: string): Promise<Uint8Array | null> {

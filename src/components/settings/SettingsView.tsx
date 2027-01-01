@@ -12,6 +12,7 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  X,
 } from 'lucide-react';
 import { Badge, Button, Card, ColorPickerPopover, EmptyState, Input, Switch, cn } from '@/shared/ui';
 import { useAppStore } from '@/store/useAppStore';
@@ -23,7 +24,9 @@ import {
   type CustomColorPalette,
 } from '@/core/theme/palette';
 import {
+  clearLearnedTyping,
   deleteGlossaryBackend,
+  getLearnedTypingStats,
   getTypingDiagnostics,
   isTauriRuntime,
   listKeybindings,
@@ -94,6 +97,7 @@ export const SettingsView: React.FC = () => {
     lightPalette,
     darkPalette,
     swatches,
+    savedThemes,
     autostart,
     keybindings,
     typing,
@@ -104,6 +108,12 @@ export const SettingsView: React.FC = () => {
     setPaletteElement,
     applyThemePreset,
     resetPalette,
+    saveCurrentTheme,
+    applySavedTheme,
+    deleteSavedTheme,
+    addSwatch,
+    removeSwatch,
+    resetSwatches,
     setFontSize,
     setArabicFont,
     setEnglishFont,
@@ -123,10 +133,12 @@ export const SettingsView: React.FC = () => {
   const [tab, setTab] = useState<SettingsTab>('general');
   const [capturingAction, setCapturingAction] = useState<ShortcutAction | null>(null);
   const [diagnostics, setDiagnostics] = useState<TypingDiagnostics | null>(null);
+  const [learnedStats, setLearnedStats] = useState<{ words: number; pairs: number } | null>(null);
   const [editMode, setEditMode] = useState<'light' | 'dark'>(theme);
   const activeEditPalette = editMode === 'dark' ? darkPalette : lightPalette;
   const contrastReport = getPaletteContrastReport(activeEditPalette);
   const [hexDraft, setHexDraft] = useState(activeEditPalette.primaryAccent);
+  const [themeNameDraft, setThemeNameDraft] = useState('');
 
   useEffect(() => {
     setEditMode(theme);
@@ -148,8 +160,14 @@ export const SettingsView: React.FC = () => {
     if (tab !== 'typing') return;
     let cancelled = false;
     const poll = async () => {
-      const res = await getTypingDiagnostics();
-      if (!cancelled) setDiagnostics(res);
+      const [res, learned] = await Promise.all([
+        getTypingDiagnostics(),
+        getLearnedTypingStats(),
+      ]);
+      if (!cancelled) {
+        setDiagnostics(res);
+        setLearnedStats(learned);
+      }
     };
     void poll();
     const timer = window.setInterval(() => void poll(), 1500);
@@ -485,7 +503,122 @@ export const SettingsView: React.FC = () => {
                 })}
               </div>
 
-              {/* Quick Accent Hex Input & Swatches */}
+              {/* Saved Custom Themes (Save / Apply / Delete) */}
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-slate-500/5 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold">
+                      {language === 'ar' ? 'ثيماتي وألواني المحفوظة' : 'My Saved Themes'}
+                    </h4>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      {language === 'ar'
+                        ? 'احفظ تناسق الألوان الحالي باسم مخصص للعودة إليه في أي وقت أو احذف الثيمات القديمة.'
+                        : 'Save your current color palette by name to switch back anytime, or delete old themes.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex-1 min-w-[200px]">
+                    <Input
+                      value={themeNameDraft}
+                      onChange={(e) => setThemeNameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          saveCurrentTheme(themeNameDraft, editMode);
+                          pushToast(
+                            language === 'ar' ? 'تم حفظ الثيم الجديد' : 'Custom theme saved',
+                            'success'
+                          );
+                          setThemeNameDraft('');
+                        }
+                      }}
+                      placeholder={
+                        language === 'ar'
+                          ? 'اسم الثيم الجديد (مثلاً: فيروزي مسائي)'
+                          : 'New theme name (e.g. Evening Teal)'
+                      }
+                      className="h-9 text-xs"
+                    />
+                  </div>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      saveCurrentTheme(themeNameDraft, editMode);
+                      pushToast(
+                        language === 'ar' ? 'تم حفظ الثيم الجديد' : 'Custom theme saved',
+                        'success'
+                      );
+                      setThemeNameDraft('');
+                    }}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {language === 'ar' ? 'حفظ الألوان الحالية' : 'Save Current Theme'}
+                  </Button>
+                </div>
+
+                {savedThemes.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {savedThemes.map((st) => {
+                      const active = accentColor === st.id;
+                      return (
+                        <div
+                          key={st.id}
+                          onClick={() => {
+                            applySavedTheme(st.id);
+                            setEditMode(st.mode);
+                            pushToast(st.name, 'success');
+                          }}
+                          className={cn(
+                            'group inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-all',
+                            active
+                              ? 'border-[var(--brand-primary)] bg-[var(--primary-soft)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-slate-500/10'
+                          )}
+                        >
+                          <div className="flex items-center -space-x-1 rtl:space-x-reverse">
+                            <span
+                              className="w-3 h-3 rounded-full border border-slate-400/40"
+                              style={{ backgroundColor: st.palette.canvasBg }}
+                            />
+                            <span
+                              className="w-3 h-3 rounded-full border border-slate-400/40"
+                              style={{ backgroundColor: st.palette.cardBg }}
+                            />
+                            <span
+                              className="w-3 h-3 rounded-full border border-slate-400/40"
+                              style={{ backgroundColor: st.palette.primaryAccent }}
+                            />
+                          </div>
+                          {st.mode === 'dark' ? (
+                            <Moon className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                          ) : (
+                            <Sun className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                          )}
+                          <span className="max-w-[140px] truncate">{st.name}</span>
+                          <button
+                            type="button"
+                            title={language === 'ar' ? 'حذف الثيم المحفوظ' : 'Delete saved theme'}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteSavedTheme(st.id);
+                              pushToast(
+                                language === 'ar' ? `تم حذف الثيم: ${st.name}` : `Deleted: ${st.name}`,
+                                'info'
+                              );
+                            }}
+                            className="ms-0.5 p-0.5 rounded-md text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Accent Hex Input & Editable Swatches */}
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold text-[var(--text-muted)]">
@@ -504,23 +637,74 @@ export const SettingsView: React.FC = () => {
                     className="w-24 h-8 rounded-lg border border-[var(--border-subtle)] bg-transparent px-2 text-xs font-mono uppercase focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/40"
                     placeholder="#2B4C6F"
                   />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 px-2.5 text-[11px]"
+                    onClick={() => {
+                      const ok = addSwatch(hexDraft);
+                      if (ok) {
+                        pushToast(
+                          language === 'ar'
+                            ? `تم حفظ اللون ${hexDraft.toUpperCase()}`
+                            : `Saved swatch ${hexDraft.toUpperCase()}`,
+                          'success'
+                        );
+                      } else {
+                        pushToast(
+                          language === 'ar'
+                            ? 'اللون موجود مسبقاً أو الكود غير صالح'
+                            : 'Color already saved or invalid hex',
+                          'info'
+                        );
+                      }
+                    }}
+                  >
+                    <Plus className="w-3 h-3" />
+                    {language === 'ar' ? 'حفظ اللون' : 'Add'}
+                  </Button>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap items-center gap-2">
                   {swatches.map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      title={hex}
-                      onClick={() => setPaletteElement(editMode, 'primaryAccent', hex)}
-                      className={cn(
-                        'w-5 h-5 rounded-full border transition-transform hover:scale-110',
-                        hex.toUpperCase() === activeEditPalette.primaryAccent.toUpperCase()
-                          ? 'ring-2 ring-[var(--brand-primary)] border-white'
-                          : 'border-slate-400/30'
-                      )}
-                      style={{ backgroundColor: hex }}
-                    />
+                    <div key={hex} className="relative group">
+                      <button
+                        type="button"
+                        title={hex}
+                        onClick={() => setPaletteElement(editMode, 'primaryAccent', hex)}
+                        className={cn(
+                          'w-6 h-6 rounded-full border transition-transform hover:scale-110 block',
+                          hex.toUpperCase() === activeEditPalette.primaryAccent.toUpperCase()
+                            ? 'ring-2 ring-[var(--brand-primary)] border-white'
+                            : 'border-slate-400/30'
+                        )}
+                        style={{ backgroundColor: hex }}
+                      />
+                      <button
+                        type="button"
+                        title={language === 'ar' ? 'حذف اللون' : 'Remove swatch'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeSwatch(hex);
+                        }}
+                        className="absolute -top-1.5 -end-1.5 w-3.5 h-3.5 rounded-full bg-rose-500 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity shadow-sm"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
                   ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetSwatches();
+                      pushToast(
+                        language === 'ar' ? 'تمت استعادة الألوان السريعة' : 'Restored default swatches',
+                        'info'
+                      );
+                    }}
+                    className="text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--brand-primary)] px-1.5 py-0.5"
+                  >
+                    {language === 'ar' ? 'استعادة' : 'Reset'}
+                  </button>
                 </div>
               </div>
             </div>
@@ -950,6 +1134,53 @@ export const SettingsView: React.FC = () => {
                 {t.settings.typing.diagnosticsUnavailable}
               </p>
             )}
+          </Card>
+
+          {/* Learned Personal Typing Memory */}
+          <Card className="p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold">
+                {language === 'ar'
+                  ? 'القاموس الشخصي المتعلَّم (تعلّم أسلوبك تلقائياً)'
+                  : 'Personal Learned Typing Memory'}
+              </h3>
+              <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                {language === 'ar'
+                  ? 'يتعلّم Hint الكلمات والسياقات التي تكتبها باستمرار لتقديم اقتراحات أدق بلهجتك وأسلوبك (يُستثنى التطبيقات المحظورة).'
+                  : 'Hint learns your frequent words and sentence transitions locally for smarter predictions (respecting blocked apps).'}
+              </p>
+              {learnedStats && (
+                <div className="flex flex-wrap gap-2 mt-2">
+                  <Badge variant="primary">
+                    {language === 'ar'
+                      ? `${learnedStats.words} كلمة متعلَّمة`
+                      : `${learnedStats.words} learned words`}
+                  </Badge>
+                  <Badge variant="neutral">
+                    {language === 'ar'
+                      ? `${learnedStats.pairs} سياق جملة`
+                      : `${learnedStats.pairs} learned contexts`}
+                  </Badge>
+                </div>
+              )}
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={async () => {
+                await clearLearnedTyping();
+                setLearnedStats({ words: 0, pairs: 0 });
+                pushToast(
+                  language === 'ar'
+                    ? 'تم مسح الكلمات والسياقات المتعلَّمة'
+                    : 'Cleared learned typing words',
+                  'info'
+                );
+              }}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {language === 'ar' ? 'مسح الكلمات المتعلَّمة' : 'Clear Learned'}
+            </Button>
           </Card>
 
           <Card className="p-5 space-y-3">

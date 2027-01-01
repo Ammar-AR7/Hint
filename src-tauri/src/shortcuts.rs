@@ -268,13 +268,14 @@ mod win_hotkeys {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
         INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL,
-        VK_LBUTTON, VK_LMENU, VK_LSHIFT, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RMENU, VK_RSHIFT,
+        VK_LMENU, VK_LSHIFT, VK_MENU, VK_RMENU, VK_RSHIFT,
         VK_SHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
         UnhookWindowsHookEx, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL, WM_APP, WM_HOTKEY,
-        WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_QUIT, WM_RBUTTONDOWN,
+        WM_RBUTTONUP,
     };
 
     const ID_INSTANT_TRANSLATE: i32 = 1;
@@ -373,17 +374,13 @@ mod win_hotkeys {
     }
 
     fn wait_for_trigger_release() {
-        // Give the target app a brief window to finalize click/selection and release modifiers
-        std::thread::sleep(std::time::Duration::from_millis(35));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(120);
+        // Brief pause for modifier release; mouse button itself is swallowed on match
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(90);
         while std::time::Instant::now() < deadline {
             let busy = unsafe {
                 let is_down = |vk: VIRTUAL_KEY| (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0;
-                is_down(VK_LBUTTON)
-                    || is_down(VK_RBUTTON)
-                    || is_down(VK_MBUTTON)
-                    || is_down(VK_MENU)
-                    || is_down(VK_SHIFT)
+                is_down(VK_MENU) || is_down(VK_SHIFT)
             };
             if !busy {
                 break;
@@ -393,6 +390,8 @@ mod win_hotkeys {
     }
 
     static CAPTURE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+    static SWALLOW_NEXT_UP_MSG: std::sync::atomic::AtomicU32 =
+        std::sync::atomic::AtomicU32::new(0);
 
     static MOUSE_CFG: OnceLock<Mutex<GlobalShortcutsConfig>> = OnceLock::new();
     static MOUSE_APP: OnceLock<AppHandle> = OnceLock::new();
@@ -452,13 +451,22 @@ mod win_hotkeys {
         lparam: LPARAM,
     ) -> LRESULT {
         if code >= 0 {
-            let btn = match wparam.0 as u32 {
-                WM_LBUTTONDOWN => Some("leftclick"),
-                WM_RBUTTONDOWN => Some("rightclick"),
-                WM_MBUTTONDOWN => Some("middleclick"),
+            let msg = wparam.0 as u32;
+            if msg == WM_LBUTTONUP || msg == WM_RBUTTONUP || msg == WM_MBUTTONUP {
+                let swallow = SWALLOW_NEXT_UP_MSG.load(Ordering::SeqCst);
+                if swallow == msg {
+                    SWALLOW_NEXT_UP_MSG.store(0, Ordering::SeqCst);
+                    return LRESULT(1);
+                }
+            }
+
+            let btn = match msg {
+                WM_LBUTTONDOWN => Some(("leftclick", WM_LBUTTONUP)),
+                WM_RBUTTONDOWN => Some(("rightclick", WM_RBUTTONUP)),
+                WM_MBUTTONDOWN => Some(("middleclick", WM_MBUTTONUP)),
                 _ => None,
             };
-            if let Some(btn_name) = btn {
+            if let Some((btn_name, up_msg)) = btn {
                 let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
                 crate::typing::hook::reset_on_click(ms.pt.x, ms.pt.y);
 
@@ -486,10 +494,14 @@ mod win_hotkeys {
                     });
 
                     if let (Some(id), Some(app)) = (matched_id, MOUSE_APP.get()) {
+                        // Swallow both down AND matching up so PDF viewers, browsers, and editors
+                        // keep the selected text intact and never pop a context menu.
+                        SWALLOW_NEXT_UP_MSG.store(up_msg, Ordering::SeqCst);
                         let app_c = app.clone();
                         std::thread::spawn(move || {
                             handle_hotkey_pressed(&app_c, id);
                         });
+                        return LRESULT(1);
                     }
                 }
             }
@@ -609,11 +621,24 @@ mod win_hotkeys {
                         send_ctrl_c();
 
                         let mut changed = false;
-                        for _ in 0..17 {
+                        for _ in 0..14 {
                             std::thread::sleep(std::time::Duration::from_millis(15));
                             if clipboard_seq() != seq_before {
                                 changed = true;
                                 break;
+                            }
+                        }
+
+                        // One retry for Chromium/WebView2 PDF iframes that lag on focus/copy
+                        if !changed {
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            send_ctrl_c();
+                            for _ in 0..12 {
+                                std::thread::sleep(std::time::Duration::from_millis(15));
+                                if clipboard_seq() != seq_before {
+                                    changed = true;
+                                    break;
+                                }
                             }
                         }
 

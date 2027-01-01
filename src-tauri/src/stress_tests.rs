@@ -7,7 +7,7 @@ use crate::db::Database;
 use crate::dictionary;
 use crate::documents::{self, pdf_parser, DocumentSegment};
 use crate::shortcuts::{parse_shortcut_spec, GlobalShortcutsConfig, detect_conflicts};
-use crate::translator::{self, TranslateRequest};
+use crate::translator;
 use crate::typing;
 
 #[test]
@@ -146,17 +146,16 @@ fn stress_translator_code_shield_and_regex_glossary() {
     let (shielded, tokens) = translator::shield_code_and_urls(unclosed);
     assert_eq!(translator::restore_shielded(&shielded, &tokens), unclosed);
 
-    // 50KB repeated text
-    let big = "Hello world from Hint desktop translator. ".repeat(1200);
-    let req = TranslateRequest {
-        text: big,
-        source_lang: Some("en".into()),
-        target_lang: Some("ar".into()),
-        source_type: Some("doc".into()),
-        tier_override: None,
-        use_code_shield: Some(true),
-    };
-    assert!(translator::translate_text(&db, &req).is_ok());
+    // 50KB repeated text: stress Code Shield & Glossary without invoking a live LLM server
+    let big = "Hello world from Hint desktop translator with `let x = 1;` and https://example.com. ".repeat(650);
+    let t0 = Instant::now();
+    let (sh_big, toks_big) = translator::shield_code_and_urls(&big);
+    let gl = db.list_glossary().unwrap_or_default();
+    let gl_big = translator::apply_glossary(&sh_big, &gl);
+    let restored_big = translator::restore_shielded(&gl_big, &toks_big);
+    assert_eq!(toks_big.len(), 1300);
+    assert!(restored_big.contains("https://example.com"));
+    assert!(t0.elapsed().as_secs() < 5, "Code shield + glossary on 50KB took too long");
 }
 
 #[test]
@@ -213,6 +212,10 @@ fn stress_document_export_xml_injection_safety() {
         index: 1,
         original: "Test <script>alert(\"x\")</script> & 'quotes'".into(),
         translated: "# عنوان\nاختبار <tag>&\"نص\" عربي 🚀".into(),
+        page_width: None,
+        page_height: None,
+        page_image_base64: None,
+        layout_blocks: Vec::new(),
     }];
 
     for (mode, fmt) in [
@@ -264,4 +267,168 @@ fn stress_shortcuts_validation_and_conflicts() {
         toggle_typing: "Ctrl+Shift+T".into(),
     };
     assert_eq!(detect_conflicts(&dup).len(), 1);
+}
+
+#[test]
+fn test_personal_unigram_bigram_trigram_learning() {
+    let db = Database::open_in_memory().unwrap();
+    let _ = db.record_typed_word(None, None, "ياصاحبي");
+    let _ = db.record_typed_word(None, Some("ياصاحبي"), "وينك");
+    let _ = db.record_typed_word(Some("ياصاحبي"), Some("وينك"), "ذلحين");
+    let _ = db.record_typed_word(Some("ياصاحبي"), Some("وينك"), "ذلحين");
+
+    let (words, pairs) = db.learned_typing_stats();
+    assert_eq!(words, 3);
+    assert!(pairs >= 3);
+
+    // Next-word mode (empty prefix right after Space)
+    let next = typing::suggest_completions_with_context(
+        &db,
+        "",
+        Some("ياصاحبي"),
+        Some("وينك"),
+        Some("notepad.exe"),
+    );
+    assert_eq!(next.suggestions.first().map(|s| s.as_str()), Some("ذلحين"));
+
+    // Personal unigram prefix
+    let pref = typing::suggest_completions_with_context(&db, "ياص", None, None, Some("notepad.exe"));
+    assert!(pref.suggestions.iter().any(|s| s == "ياصاحبي"));
+
+    // Clear removes all learned data
+    db.clear_learned_typing().unwrap();
+    assert_eq!(db.learned_typing_stats(), (0, 0));
+}
+
+#[test]
+fn test_dialect_word_freq_and_context_bigrams() {
+    let db = Database::open_in_memory().unwrap();
+    if !dictionary::freedict_available() {
+        return;
+    }
+    let ash = typing::suggest_completions(&db, "اشت", Some("notepad.exe"));
+    assert!(
+        ash.suggestions.iter().any(|s| s == "أشتي"),
+        "Expected أشتي for اشت, got {:?}",
+        ash.suggestions
+    );
+    let dhal = typing::suggest_completions(&db, "ذلح", Some("notepad.exe"));
+    assert!(
+        dhal.suggestions.iter().any(|s| s == "ذلحين"),
+        "Expected ذلحين for ذلح, got {:?}",
+        dhal.suggestions
+    );
+    // Exact identical word must not waste a slot
+    let exact = typing::suggest_completions(&db, "أشتي", Some("notepad.exe"));
+    assert!(!exact.suggestions.iter().any(|s| s == "أشتي"));
+
+    // Sentence context predictions (right after Space)
+    let salam = typing::suggest_completions_with_context(
+        &db,
+        "",
+        None,
+        Some("السلام"),
+        Some("notepad.exe"),
+    );
+    assert_eq!(
+        salam.suggestions.first().map(|s| s.as_str()),
+        Some("عليكم"),
+        "Expected عليكم after السلام, got {:?}",
+        salam.suggestions
+    );
+
+    let insha = typing::suggest_completions_with_context(
+        &db,
+        "",
+        Some("إن"),
+        Some("شاء"),
+        Some("notepad.exe"),
+    );
+    assert_eq!(
+        insha.suggestions.first().map(|s| s.as_str()),
+        Some("الله"),
+        "Expected الله after إن شاء, got {:?}",
+        insha.suggestions
+    );
+}
+
+#[test]
+fn test_suggestion_bar_flip_above_never_overlaps() {
+    use crate::typing::hook::{compute_bar_position, AnchorKind, CaretAnchor, ScreenRect};
+    let work = ScreenRect { left: 0, top: 0, right: 1920, bottom: 1032 };
+
+    // Room below caret -> place below
+    let top_caret = CaretAnchor { left: 200, top: 300, right: 202, bottom: 322, kind: AnchorKind::Caret };
+    let (_, y1) = compute_bar_position(top_caret, 620, 52, work, false);
+    assert!(y1 >= top_caret.bottom, "Expected below caret, got y={y1}");
+
+    // Near bottom of screen -> flip cleanly ABOVE caret (never overlap!)
+    let bot_caret = CaretAnchor { left: 800, top: 990, right: 802, bottom: 1012, kind: AnchorKind::Caret };
+    let (_, y2) = compute_bar_position(bot_caret, 620, 52, work, true);
+    assert!(y2 + 52 <= bot_caret.top, "Bar overlapped bottom caret! y={y2}, top={}", bot_caret.top);
+
+    // Electron chat box near screen bottom -> float ABOVE box top
+    let chat_box = CaretAnchor { left: 400, top: 900, right: 1400, bottom: 1010, kind: AnchorKind::FocusedBox };
+    let (_, y3) = compute_bar_position(chat_box, 620, 52, work, true);
+    assert!(y3 + 52 <= chat_box.top, "Bar overlapped chat input box! y={y3}, top={}", chat_box.top);
+}
+
+#[test]
+fn test_rtl_ltr_arrow_direction() {
+    use crate::typing::hook::map_arrow_delta;
+    assert_eq!(map_arrow_delta(true, true), -1);  // Arabic Right -> prev (visual right)
+    assert_eq!(map_arrow_delta(true, false), 1);  // Arabic Left  -> next (visual left)
+    assert_eq!(map_arrow_delta(false, true), 1);  // English Right -> next
+    assert_eq!(map_arrow_delta(false, false), -1);// English Left  -> prev
+}
+
+#[test]
+fn test_tts_capabilities_honest_detection() {
+    let caps = crate::tts::get_capabilities();
+    if crate::tts::is_piper_arabic_available() {
+        assert!(caps.has_arabic);
+        assert!(caps.arabic_engine.as_deref().unwrap_or("").contains("Piper"));
+    }
+    let _ = caps.has_english;
+}
+
+#[test]
+fn test_corrupted_arabic_pdf_detection_and_visual_alternating_export() {
+    let corrupt_sample = "ةي(مLجلK تLقبLسملK ةلدP ةلسلس PHP 8 ةغلل لمLشلK &جرملK";
+    assert!(pdf_parser::has_corrupted_arabic_cmap(corrupt_sample));
+    let clean_ar = "هذا نص عربي سليم وواضح تماماً ولا يحتوي على أي تشوه في الخطوط.";
+    assert!(!pdf_parser::has_corrupted_arabic_cmap(clean_ar));
+
+    let dir = std::env::temp_dir().join(format!("hint_visual_exp_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let out_html = dir.join("visual.html");
+    let segs = vec![DocumentSegment {
+        index: 1,
+        original: "Parallel computing".into(),
+        translated: "الحوسبة المتوازية".into(),
+        page_width: Some(1200.0),
+        page_height: Some(675.0),
+        page_image_base64: Some("iVBORw0KGgo=".into()),
+        layout_blocks: vec![documents::PageLayoutBlock {
+            id: 0,
+            x_pct: 5.0,
+            y_pct: 10.0,
+            w_pct: 60.0,
+            h_pct: 12.0,
+            original: "Parallel computing".into(),
+            translated: "الحوسبة المتوازية".into(),
+            bg_hex: "#FFFFFF".into(),
+            text_hex: "#111827".into(),
+            font_scale: 1.5,
+            is_heading: true,
+        }],
+    }];
+    documents::export_document(&segs, &out_html.to_string_lossy(), "bilingual", "html").unwrap();
+    let html = std::fs::read_to_string(&out_html).unwrap();
+    assert!(html.contains("original-sheet"), "Missing original alternating page");
+    assert!(html.contains("translated-sheet"), "Missing translated alternating page");
+    assert!(html.contains("visual-page"), "Missing visual-page container");
+    assert!(html.contains("tr-block"), "Missing overlaid tr-block");
+    assert!(html.contains("الحوسبة المتوازية"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

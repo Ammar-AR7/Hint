@@ -18,6 +18,7 @@ import {
   searchDictionary,
   speakText,
   translateText,
+  useTtsCapabilities,
 } from '@/hooks/useHintIpc';
 
 type PopupMode = 'capturing' | 'translating' | 'ready' | 'no_selection';
@@ -32,6 +33,7 @@ declare global {
 export const TranslationPopup: React.FC = () => {
   const { language, pushToast } = useAppStore();
   const t = getTranslations(language);
+  const ttsCaps = useTtsCapabilities();
 
   const [query, setQuery] = useState('');
   const [translation, setTranslation] = useState('');
@@ -280,24 +282,19 @@ export const TranslationPopup: React.FC = () => {
 
         {/* Actions */}
         <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-[var(--border-subtle)]">
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={!query}
-            onClick={() => {
-              const isAr = /[\u0600-\u06FF]/.test(query);
-              void speakText(query, isAr ? 'ar' : 'en').then((ok) => {
-                if (!ok && isAr) {
-                  pushToast(
-                    'لا يوجد صوت عربي مثبّت في Windows حالياً.',
-                    'warning'
-                  );
-                }
-              });
-            }}
-          >
-            <Volume2 className="w-3.5 h-3.5" />
-          </Button>
+          {(() => {
+            const isAr = /[\u0600-\u06FF]/.test(query);
+            if (!query || (isAr ? !ttsCaps.hasArabic : !ttsCaps.hasEnglish)) return null;
+            return (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void speakText(query, isAr ? 'ar' : 'en')}
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+              </Button>
+            );
+          })()}
           <Button size="sm" variant="ghost" disabled={!translation} onClick={handleCopy}>
             <Copy className="w-3.5 h-3.5" />
           </Button>

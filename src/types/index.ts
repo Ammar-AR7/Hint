@@ -1,5 +1,19 @@
 export type Language = 'ar' | 'en';
 export type ThemeMode = 'light' | 'dark';
+export interface SavedCustomTheme {
+  id: string;
+  name: string;
+  mode: ThemeMode;
+  palette: {
+    canvasBg: string;
+    cardBg: string;
+    cardBorder: string;
+    titleColor: string;
+    mutedColor: string;
+    primaryAccent: string;
+  };
+  createdAt: number;
+}
 export type AccentColor = 'morning-blue' | 'offline-teal' | 'hint-amber' | (string & {});
 export type ArabicFontFamily =
   | 'Noto Sans Arabic'
