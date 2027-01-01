@@ -14,9 +14,19 @@ if (-not (Test-Path $outDir)) {
 }
 
 function Build-Lite {
-    Write-Host "=== Building Hint-Lite-Setup.exe (no bundled models) ==="
+    Write-Host "=== Building Hint-Lite-Setup.exe (dictionary bundled, no LLM models) ==="
+    $originalConf = Get-Content $tauriConf -Raw -Encoding UTF8
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $dictDb = Join-Path $tauriDir "resources\hint_dict.db"
+    $json = $originalConf | ConvertFrom-Json
+    if (Test-Path $dictDb) {
+        $json.bundle | Add-Member -NotePropertyName "resources" -NotePropertyValue @{
+            "resources/hint_dict.db" = "resources/hint_dict.db"
+        } -Force
+    }
     Push-Location $root
     try {
+        [System.IO.File]::WriteAllText($tauriConf, ($json | ConvertTo-Json -Depth 10), $utf8NoBom)
         npm run build
         if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
         npx tauri build --bundles nsis --ignore-version-mismatches
@@ -32,6 +42,7 @@ function Build-Lite {
         $mb = [math]::Round((Get-Item $dest).Length / 1MB, 2)
         Write-Host ">>> Created: $dest ($mb MB)"
     } finally {
+        [System.IO.File]::WriteAllText($tauriConf, $originalConf, $utf8NoBom)
         Pop-Location
     }
 }
@@ -45,10 +56,15 @@ function Build-Full {
 
     $originalConf = Get-Content $tauriConf -Raw -Encoding UTF8
     $json = $originalConf | ConvertFrom-Json
-    $json.bundle | Add-Member -NotePropertyName "resources" -NotePropertyValue @{
+    $resMap = @{
         "../models/mozilla" = "models/mozilla"
-        "../models/manifest.json" = "models/manifest.json"
-    } -Force
+        "../models/manifest.full.json" = "models/manifest.json"
+    }
+    $dictDb = Join-Path $tauriDir "resources\hint_dict.db"
+    if (Test-Path $dictDb) {
+        $resMap["resources/hint_dict.db"] = "resources/hint_dict.db"
+    }
+    $json.bundle | Add-Member -NotePropertyName "resources" -NotePropertyValue $resMap -Force
 
     # Write a minimal full-offline manifest bundling only mozilla
     $tmpManifest = Join-Path $root "models\manifest.full.json"
@@ -60,8 +76,6 @@ function Build-Full {
     } | ConvertTo-Json -Depth 4
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($tmpManifest, $fullManifest, $utf8NoBom)
-    $json.bundle.resources."../models/manifest.full.json" = "models/manifest.json"
-    $json.bundle.resources.Remove("../models/manifest.json")
 
     try {
         [System.IO.File]::WriteAllText($tauriConf, ($json | ConvertTo-Json -Depth 10), $utf8NoBom)

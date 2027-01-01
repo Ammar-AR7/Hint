@@ -4,8 +4,8 @@ import {
   BookOpen,
   Copy,
   Download,
+  ExternalLink,
   FileUp,
-  Info,
   ShieldCheck,
   Sparkles,
   Star,
@@ -16,10 +16,19 @@ import {
 import { Badge, Button, Card, ProgressBar, cn } from '@/shared/ui';
 import { useAppStore } from '@/store/useAppStore';
 import { getTranslations } from '@/core/i18n';
-import { exportDocument, speakText, translateText } from '@/hooks/useHintIpc';
+import {
+  exportDocument,
+  extractDocument,
+  isTauriRuntime,
+  speakText,
+  translateText,
+  type DocumentSegment,
+} from '@/hooks/useHintIpc';
+import { invoke } from '@tauri-apps/api/core';
 import type { LangCode, ModelTierId, TranslationResult } from '@/types';
 
 const ACCEPTED_EXT = ['txt', 'md', 'docx', 'pptx', 'pdf'];
+const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'webp', 'bmp'];
 
 export const TranslatorPane: React.FC = () => {
   const {
@@ -27,7 +36,6 @@ export const TranslatorPane: React.FC = () => {
     smartRouting,
     codeShield,
     activeModelId,
-    activeModelTier,
     pendingTranslatorText,
     setPendingTranslatorText,
     setPendingDictionaryQuery,
@@ -45,7 +53,16 @@ export const TranslatorPane: React.FC = () => {
   const [result, setResult] = useState<TranslationResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
-  const [activeFile, setActiveFile] = useState<{ name: string; progress: number } | null>(null);
+  const [activeFile, setActiveFile] = useState<{
+    name: string;
+    path?: string;
+    ext: string;
+    progress: number;
+    segments: DocumentSegment[];
+    doneCount: number;
+    totalCount: number;
+    statusText: string;
+  } | null>(null);
   const [isFavorited, setIsFavorited] = useState(false);
 
   useEffect(() => {
@@ -54,6 +71,16 @@ export const TranslatorPane: React.FC = () => {
       setPendingTranslatorText('');
     }
   }, [pendingTranslatorText, setPendingTranslatorText]);
+
+  const handleSpeak = async (text: string, lang: 'ar' | 'en') => {
+    const ok = await speakText(text, lang);
+    if (!ok && lang === 'ar') {
+      pushToast(
+        'لا يوجد صوت عربي مثبّت في Windows حالياً. أضفه من: الإعدادات ← الوقت واللغة ← الكلام ← إدارة الأصوات.',
+        'warning'
+      );
+    }
+  };
 
   const handleSwap = () => {
     const prevSource = sourceLang === 'auto' ? (targetLang === 'ar' ? 'en' : 'ar') : sourceLang;
@@ -65,8 +92,8 @@ export const TranslatorPane: React.FC = () => {
     }
   };
 
-  const handleTranslate = async () => {
-    const clean = inputText.trim();
+  const handleTranslate = async (overrideText?: string) => {
+    const clean = (overrideText ?? inputText).trim();
     if (!clean) return;
     setLoading(true);
     setIsFavorited(false);
@@ -106,23 +133,212 @@ export const TranslatorPane: React.FC = () => {
     }
   };
 
-  const handleFileSelected = (file: File) => {
-    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-    if (file.type.startsWith('image/')) {
-      pushToast(t.translator.ocrFromPaste, 'info');
-      setInputText(`[OCR] ${file.name}`);
+  const processLocalPath = async (path: string) => {
+    const name = path.split(/[\\/]/).pop() || path;
+    const ext = name.split('.').pop()?.toLowerCase() ?? '';
+
+    if (IMAGE_EXT.includes(ext)) {
+      pushToast(
+        language === 'ar' ? `جارٍ قراءة النص من الصورة: ${name}` : `Reading OCR from ${name}`,
+        'info'
+      );
+      try {
+        const ocr = await invoke<{ text: string; error?: string | null }>('ocr_image_file', {
+          path,
+        });
+        if (ocr.text && ocr.text.trim()) {
+          setInputText(ocr.text.trim());
+          pushToast(
+            language === 'ar' ? 'تم استخراج النص من الصورة بنجاح' : 'Image text extracted',
+            'success'
+          );
+          await handleTranslate(ocr.text.trim());
+        } else {
+          pushToast(
+            ocr.error || (language === 'ar' ? 'لم يُعثر على نص في الصورة' : 'No text found in image'),
+            'warning'
+          );
+        }
+      } catch (err) {
+        pushToast(String(err), 'error');
+      }
       return;
     }
+
     if (!ACCEPTED_EXT.includes(ext)) {
-      pushToast(`${file.name}: ${t.translator.dropHint}`, 'warning');
+      pushToast(`${name}: ${t.translator.dropHint}`, 'warning');
       return;
     }
-    setActiveFile({ name: file.name, progress: 25 });
-    setTimeout(() => setActiveFile({ name: file.name, progress: 70 }), 250);
-    setTimeout(() => {
-      setActiveFile({ name: file.name, progress: 100 });
-      pushToast(`${file.name}`, 'success');
-    }, 550);
+
+    setActiveFile({
+      name,
+      path,
+      ext,
+      progress: 5,
+      segments: [],
+      doneCount: 0,
+      totalCount: 0,
+      statusText:
+        language === 'ar'
+          ? 'جارٍ استخراج النص والصفحات...'
+          : 'Extracting pages and text...',
+    });
+
+    const preview = await extractDocument(path);
+    if (!preview || preview.segments.length === 0) {
+      setActiveFile(null);
+      pushToast(
+        language === 'ar'
+          ? `تعذّر استخراج نص من الملف: ${name}`
+          : `Failed extracting text from ${name}`,
+        'error'
+      );
+      return;
+    }
+
+    const total = preview.segments.length;
+    const nonEmptyCount = preview.segments.filter((s) => s.original.trim().length > 0).length;
+    if (nonEmptyCount === 0) {
+      setActiveFile({
+        name,
+        path,
+        ext,
+        progress: 100,
+        segments: preview.segments,
+        doneCount: 0,
+        totalCount: total,
+        statusText:
+          preview.notice ||
+          (language === 'ar'
+            ? 'الملف مصوّر ولا يحتوي نصاً قابلاً للاستخراج. جرّب فتحه في معاينة PDF.'
+            : 'Scanned file has no extractable text.'),
+      });
+      if (preview.notice) pushToast(preview.notice, 'warning');
+      return;
+    }
+
+    const updated: DocumentSegment[] = preview.segments.map((s) => ({ ...s }));
+    setActiveFile({
+      name,
+      path,
+      ext,
+      progress: 10,
+      segments: [...updated],
+      doneCount: 0,
+      totalCount: total,
+      statusText:
+        language === 'ar'
+          ? `جارٍ ترجمة 0 من ${total} صفحة/جزء...`
+          : `Translating 0 of ${total}...`,
+    });
+
+    let done = 0;
+    for (let i = 0; i < updated.length; i++) {
+      const seg = updated[i];
+      if (seg.original.trim()) {
+        const res = await translateText({
+          text: seg.original,
+          sourceLang: 'auto',
+          targetLang,
+          tier: (activeModelId as ModelTierId | undefined) ?? undefined,
+          smartRouting,
+          codeShield,
+          source: 'doc',
+        });
+        updated[i] = { ...seg, translated: res.translatedText };
+      }
+      done += 1;
+      const pct = Math.min(100, Math.round(10 + (done / total) * 90));
+      setActiveFile({
+        name,
+        path,
+        ext,
+        progress: pct,
+        segments: [...updated],
+        doneCount: done,
+        totalCount: total,
+        statusText:
+          done === total
+            ? language === 'ar'
+              ? `اكتملت ترجمة جميع الصفحات/الأجزاء (${total}/${total})`
+              : `Completed translating all ${total} pages/segments`
+            : language === 'ar'
+              ? `جارٍ ترجمة ${done} من ${total}...`
+              : `Translating ${done} of ${total}...`,
+      });
+    }
+
+    pushToast(
+      language === 'ar' ? `تمت ترجمة الملف: ${name}` : `Translated file: ${name}`,
+      'success'
+    );
+  };
+
+  const handleBrowserFile = async (file: File) => {
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+    if (ext === 'txt' || ext === 'md') {
+      const text = await file.text();
+      setInputText(text);
+      const parts = text
+        .split(/\n{2,}/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const segs: DocumentSegment[] = [];
+      for (let i = 0; i < parts.length; i++) {
+        const res = await translateText({
+          text: parts[i],
+          sourceLang: 'auto',
+          targetLang,
+          source: 'doc',
+        });
+        segs.push({ index: i + 1, original: parts[i], translated: res.translatedText });
+        setActiveFile({
+          name: file.name,
+          ext,
+          progress: Math.round(((i + 1) / Math.max(1, parts.length)) * 100),
+          segments: [...segs],
+          doneCount: i + 1,
+          totalCount: parts.length,
+          statusText:
+            i + 1 === parts.length
+              ? language === 'ar'
+                ? `اكتملت الترجمة (${parts.length}/${parts.length})`
+                : `Done (${parts.length}/${parts.length})`
+              : `${i + 1} / ${parts.length}`,
+        });
+      }
+      return;
+    }
+    pushToast(
+      language === 'ar'
+        ? 'للملفات من نوع PDF / DOCX / PPTX / صور استخدم زر "فتح ملف" أو اسحب الملف إلى نافذة Hint.'
+        : 'Use Open File or drag directly onto the Hint window for PDF/DOCX/PPTX/images.',
+      'info'
+    );
+  };
+
+  const handlePickFileClick = async () => {
+    if (isTauriRuntime()) {
+      try {
+        const { open } = await import('@tauri-apps/plugin-dialog');
+        const selected = await open({
+          multiple: false,
+          filters: [
+            {
+              name: 'Documents & Images',
+              extensions: [...ACCEPTED_EXT, ...IMAGE_EXT],
+            },
+          ],
+        });
+        if (!selected || Array.isArray(selected)) return;
+        await processLocalPath(selected);
+      } catch (err) {
+        pushToast(String(err), 'error');
+      }
+      return;
+    }
+    const el = document.getElementById('hint-translator-file-input') as HTMLInputElement | null;
+    el?.click();
   };
 
   useEffect(() => {
@@ -131,36 +347,18 @@ export const TranslatorPane: React.FC = () => {
       const detail = (ev as CustomEvent<{ paths: string[] }>).detail;
       const p = detail?.paths?.[0];
       if (!p) return;
-      const name = p.split(/[\\/]/).pop() || p;
-      const ext = name.split('.').pop()?.toLowerCase() ?? '';
-      if (['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
-        pushToast(t.translator.ocrFromPaste, 'info');
-        setInputText(`[OCR] ${name}`);
-        return;
-      }
-      if (!ACCEPTED_EXT.includes(ext)) {
-        pushToast(`${name}: ${t.translator.dropHint}`, 'warning');
-        return;
-      }
-      setActiveFile({ name, progress: 100 });
-      pushToast(name, 'success');
-      if (ext === 'pdf' || ext === 'docx' || ext === 'pptx') {
-        setActiveTab('pdf');
-        window.setTimeout(() => {
-          window.dispatchEvent(new CustomEvent('hint-native-file-drop', { detail: { paths: [p] } }));
-        }, 50);
-      }
+      void processLocalPath(p);
     };
     window.addEventListener('hint-native-file-drop', onNativeDrop);
     return () => window.removeEventListener('hint-native-file-drop', onNativeDrop);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [targetLang, activeModelId, smartRouting, codeShield, language]);
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
     const file = e.dataTransfer.files?.[0];
-    if (file) handleFileSelected(file);
+    if (file) void handleBrowserFile(file);
   };
 
   const handlePaste = (e: React.ClipboardEvent) => {
@@ -175,17 +373,22 @@ export const TranslatorPane: React.FC = () => {
     }
   };
 
-  const handleExport = async (mode: 'bilingual' | 'translated_only') => {
-    if (!activeFile) return;
-    const segments = [
-      {
-        index: 1,
-        original: inputText || activeFile.name,
-        translated: result?.translatedText || inputText || activeFile.name,
-      },
-    ];
-    const out = await exportDocument(activeFile.name, { mode, format: 'docx' }, segments);
-    if (out) pushToast(out, 'success');
+  const handleExport = async (
+    mode: 'bilingual' | 'translated_only',
+    format: 'docx' | 'pdf'
+  ) => {
+    if (!activeFile || activeFile.segments.length === 0) return;
+    const out = await exportDocument(
+      activeFile.name,
+      { mode, format },
+      activeFile.segments
+    );
+    if (out) {
+      pushToast(
+        language === 'ar' ? `تم حفظ الملف: ${out}` : `Saved: ${out}`,
+        'success'
+      );
+    }
   };
 
   return (
@@ -198,6 +401,18 @@ export const TranslatorPane: React.FC = () => {
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
     >
+      <input
+        id="hint-translator-file-input"
+        type="file"
+        className="hidden"
+        accept=".txt,.md,.docx,.pptx,.pdf,image/*"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (f) void handleBrowserFile(f);
+        }}
+      />
+
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -239,50 +454,6 @@ export const TranslatorPane: React.FC = () => {
           </button>
         </div>
       </div>
-
-      {/* Dynamic Model Status Banner (honest about installed model vs inference engine) */}
-      {activeModelTier ? (
-        <div className="flex items-start gap-3 p-3.5 rounded-2xl border border-[var(--brand-secondary)]/30 bg-[var(--brand-secondary)]/10 text-xs">
-          <Info className="w-4 h-4 text-[var(--brand-secondary)] shrink-0 mt-0.5" />
-          <div className="flex-1 leading-relaxed">
-            <span className="font-bold text-[var(--brand-secondary)]">
-              {language === 'ar' ? `النموذج النشط: ${activeModelTier}` : `Active model: ${activeModelTier}`}
-              {' — '}
-            </span>
-            <span className="text-[var(--text-primary)]/85">
-              {language === 'ar'
-                ? 'ملفات النموذج متوفرة على القرص. يعمل الآن القاموس الفوري، ذاكرة الترجمة، حماية الأكواد، والمعجم الشخصي (محرك تشغيل النماذج اللغوية ONNX/GGUF غير مدمج في هذه النسخة بعد).'
-                : 'Model files are installed locally. Instant SQLite dictionary, cache, Code Shield, and glossary are active (neural ONNX/GGUF inference runtime is not yet linked in this build).'}
-            </span>
-          </div>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setActiveTab('models')}
-          >
-            {t.nav.models}
-          </Button>
-        </div>
-      ) : (
-        <div className="flex items-start gap-3 p-3.5 rounded-2xl border border-[var(--brand-accent)]/35 bg-[var(--brand-accent)]/10 text-xs">
-          <Info className="w-4 h-4 text-[var(--brand-accent)] shrink-0 mt-0.5" />
-          <div className="flex-1">
-            <span className="font-bold text-[var(--brand-accent)]">
-              {t.translator.noModelBannerTitle}:{' '}
-            </span>
-            <span className="text-[var(--text-primary)]/85">
-              {t.translator.noModelBannerDesc}
-            </span>
-          </div>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setActiveTab('models')}
-          >
-            {t.nav.models}
-          </Button>
-        </div>
-      )}
 
       {/* Language selector bar */}
       <Card className="p-3 flex flex-wrap items-center justify-between gap-2">
@@ -350,7 +521,7 @@ export const TranslatorPane: React.FC = () => {
             onPaste={handlePaste}
             onKeyDown={(e) => {
               if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                handleTranslate();
+                void handleTranslate();
               }
             }}
             placeholder={t.translator.inputPlaceholder}
@@ -364,7 +535,7 @@ export const TranslatorPane: React.FC = () => {
                 size="sm"
                 variant="ghost"
                 disabled={!inputText}
-                onClick={() => speakText(inputText, sourceLang === 'ar' ? 'ar' : 'en')}
+                onClick={() => void handleSpeak(inputText, sourceLang === 'ar' ? 'ar' : 'en')}
               >
                 <Volume2 className="w-3.5 h-3.5" />
               </Button>
@@ -387,7 +558,7 @@ export const TranslatorPane: React.FC = () => {
               size="sm"
               loading={loading}
               disabled={!inputText.trim()}
-              onClick={handleTranslate}
+              onClick={() => void handleTranslate()}
             >
               <Zap className="w-3.5 h-3.5" />
               {loading ? t.translator.translating : t.translator.translateBtn}
@@ -455,7 +626,7 @@ export const TranslatorPane: React.FC = () => {
                 size="sm"
                 variant="ghost"
                 disabled={!result}
-                onClick={() => result && speakText(result.translatedText, result.targetLang)}
+                onClick={() => result && void handleSpeak(result.translatedText, result.targetLang)}
               >
                 <Volume2 className="w-3.5 h-3.5" />
                 {t.common.speak}
@@ -490,7 +661,7 @@ export const TranslatorPane: React.FC = () => {
         </Card>
       </div>
 
-      {/* Drag & Drop File Zone + Dual Export */}
+      {/* Drag & Drop File Zone + Real Dual Export */}
       <Card
         className={cn(
           'p-4 border-dashed flex flex-col sm:flex-row items-center justify-between gap-4',
@@ -509,49 +680,76 @@ export const TranslatorPane: React.FC = () => {
           </div>
         </div>
 
-        <label className="cursor-pointer shrink-0">
-          <input
-            type="file"
-            className="hidden"
-            accept=".txt,.md,.docx,.pptx,.pdf,image/*"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) handleFileSelected(f);
-            }}
-          />
-          <span className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[var(--surface-border,#E5E0D5)] text-xs font-semibold hover:bg-slate-500/10 transition-colors">
-            <FileUp className="w-3.5 h-3.5" />
-            {t.pdf.openFile}
-          </span>
-        </label>
+        <Button size="sm" variant="outline" onClick={() => void handlePickFileClick()}>
+          <FileUp className="w-3.5 h-3.5" />
+          {t.pdf.openFile}
+        </Button>
       </Card>
 
       {activeFile && (
         <Card className="p-4 space-y-3">
           <ProgressBar
             value={activeFile.progress}
-            label={`${t.translator.fileProgress}: ${activeFile.name}`}
+            label={`${activeFile.name} — ${activeFile.statusText}`}
             variant={activeFile.progress === 100 ? 'success' : 'primary'}
           />
           <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
               variant="secondary"
-              disabled={activeFile.progress < 100}
-              onClick={() => handleExport('bilingual')}
+              disabled={activeFile.progress < 100 || activeFile.segments.length === 0}
+              onClick={() => void handleExport('bilingual', 'docx')}
             >
               <Download className="w-3.5 h-3.5" />
-              {t.translator.exportBilingual}
+              {language === 'ar' ? 'تصدير ثنائي (Word)' : 'Bilingual (DOCX)'}
             </Button>
             <Button
               size="sm"
               variant="outline"
-              disabled={activeFile.progress < 100}
-              onClick={() => handleExport('translated_only')}
+              disabled={activeFile.progress < 100 || activeFile.segments.length === 0}
+              onClick={() => void handleExport('translated_only', 'docx')}
             >
               <Download className="w-3.5 h-3.5" />
-              {t.translator.exportTranslatedOnly}
+              {language === 'ar' ? 'المترجم فقط (Word)' : 'Translated (DOCX)'}
             </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={activeFile.progress < 100 || activeFile.segments.length === 0}
+              onClick={() => void handleExport('bilingual', 'pdf')}
+            >
+              <Download className="w-3.5 h-3.5" />
+              {language === 'ar' ? 'تصدير ثنائي (PDF/HTML)' : 'Bilingual (PDF/HTML)'}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={activeFile.progress < 100 || activeFile.segments.length === 0}
+              onClick={() => void handleExport('translated_only', 'pdf')}
+            >
+              <Download className="w-3.5 h-3.5" />
+              {language === 'ar' ? 'المترجم فقط (PDF/HTML)' : 'Translated (PDF/HTML)'}
+            </Button>
+            {activeFile.path && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  const targetPath = activeFile.path!;
+                  setActiveTab('pdf');
+                  window.setTimeout(() => {
+                    window.dispatchEvent(
+                      new CustomEvent('hint-native-file-drop', {
+                        detail: { paths: [targetPath] },
+                      })
+                    );
+                  }, 60);
+                }}
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                {language === 'ar' ? 'فتح في المعاينة الجانبية' : 'Open Side-by-Side'}
+              </Button>
+            )}
           </div>
         </Card>
       )}

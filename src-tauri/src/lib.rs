@@ -60,6 +60,7 @@ pub fn run() {
             let _ = tray::setup_tray(app, tray_setup);
             single_instance::spawn_activation_listener(app.handle().clone());
             shortcuts::spawn_worker(app.handle().clone(), shortcuts_cfg);
+            typing::hook::spawn_worker(app.handle().clone());
 
             if minimize_requested {
                 if let Some(win) = app.get_webview_window(window_mgr::WIN_MAIN) {
@@ -110,6 +111,7 @@ pub fn run() {
             commands::tts_list_voices,
             commands::tts_speak,
             commands::suggest_typing,
+            commands::accept_typing_suggestion,
             commands::show_main_window,
             commands::show_translation_popup,
             commands::show_suggestion_bar,

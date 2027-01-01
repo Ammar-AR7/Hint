@@ -2,7 +2,7 @@ export const ar = {
   brand: {
     name: 'Hint',
     tagline: 'مساعد الترجمة والكتابة الذكي',
-    version: 'v0.1.0',
+    version: 'v0.2.0',
   },
   nav: {
     translator: 'المترجم',
@@ -253,7 +253,7 @@ export const en: typeof ar = {
   brand: {
     name: 'Hint',
     tagline: 'Smart Translation & Writing Assistant',
-    version: 'v0.1.0',
+    version: 'v0.2.0',
   },
   nav: {
     translator: 'Translator',

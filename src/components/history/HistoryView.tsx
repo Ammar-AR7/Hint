@@ -180,7 +180,16 @@ export const HistoryView: React.FC = () => {
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => speakText(item.translatedText, item.targetLang)}
+                  onClick={() => {
+                    void speakText(item.translatedText, item.targetLang).then((ok) => {
+                      if (!ok && item.targetLang === 'ar') {
+                        pushToast(
+                          'لا يوجد صوت عربي مثبّت في Windows حالياً. أضفه من: الإعدادات ← الوقت واللغة ← الكلام.',
+                          'warning'
+                        );
+                      }
+                    });
+                  }}
                   title={t.common.speak}
                 >
                   <Volume2 className="w-3.5 h-3.5" />

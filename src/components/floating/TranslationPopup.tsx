@@ -183,7 +183,21 @@ export const TranslationPopup: React.FC = () => {
 
         {/* Actions */}
         <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-[var(--surface-border,#E5E0D5)]">
-          <Button size="sm" variant="ghost" onClick={() => speakText(query, 'en')}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              const isAr = /[\u0600-\u06FF]/.test(query);
+              void speakText(query, isAr ? 'ar' : 'en').then((ok) => {
+                if (!ok && isAr) {
+                  pushToast(
+                    'لا يوجد صوت عربي مثبّت في Windows حالياً.',
+                    'warning'
+                  );
+                }
+              });
+            }}
+          >
             <Volume2 className="w-3.5 h-3.5" />
           </Button>
           <Button size="sm" variant="ghost" onClick={handleCopy}>

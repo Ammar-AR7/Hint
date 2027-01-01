@@ -777,23 +777,72 @@ export async function listHistory(): Promise<HistoryItem[]> {
   return MOCK_HISTORY;
 }
 
+async function loadVoicesAsync(): Promise<SpeechSynthesisVoice[]> {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+  const immediate = window.speechSynthesis.getVoices();
+  if (immediate.length > 0) return immediate;
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => {
+      resolve(window.speechSynthesis.getVoices());
+    }, 350);
+    window.speechSynthesis.onvoiceschanged = () => {
+      window.clearTimeout(timer);
+      resolve(window.speechSynthesis.getVoices());
+    };
+  });
+}
+
+function pickBestVoice(
+  voices: SpeechSynthesisVoice[],
+  lang: 'ar' | 'en'
+): SpeechSynthesisVoice | undefined {
+  const prefix = lang === 'ar' ? 'ar' : 'en';
+  const matching = voices.filter((v) => v.lang.toLowerCase().startsWith(prefix));
+  if (matching.length === 0) return undefined;
+
+  // Prefer natural/neural/online voices first, then clearer local voices
+  const preferredOrder =
+    lang === 'ar'
+      ? ['natural', 'online', 'zariyah', 'hamed', 'shakir', 'salma', 'naayf', 'hoda']
+      : ['natural', 'online', 'aria', 'jenny', 'guy', 'sonia', 'libby', 'hazel', 'david', 'zira'];
+
+  for (const kw of preferredOrder) {
+    const found = matching.find((v) => v.name.toLowerCase().includes(kw));
+    if (found) return found;
+  }
+  return matching[0];
+}
+
 export async function speakText(text: string, lang: 'ar' | 'en'): Promise<boolean> {
   const clean = text.trim();
   if (!clean) return false;
 
-  // Prefer WebView2 / Browser native SpeechSynthesis so audio actually plays out of Windows speakers
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
+      const voices = await loadVoicesAsync();
+      const matched = pickBestVoice(voices, lang);
+
+      // Avoid garbled output: do NOT feed Arabic text to an English-only Desktop voice
+      if (lang === 'ar' && !matched) {
+        if (isTauriRuntime()) {
+          try {
+            await invoke('tts_speak', { text: clean, lang });
+          } catch {
+            // ignore
+          }
+        }
+        return false;
+      }
+
       const utter = new SpeechSynthesisUtterance(clean);
-      const targetPrefix = lang === 'ar' ? 'ar' : 'en';
-      utter.lang = lang === 'ar' ? 'ar-SA' : 'en-US';
-      const voices = window.speechSynthesis.getVoices();
-      const matched =
-        voices.find((v) => v.lang.toLowerCase().startsWith(targetPrefix)) ??
-        voices.find((v) => v.default);
+      utter.lang = matched?.lang || (lang === 'ar' ? 'ar-SA' : 'en-GB');
       if (matched) utter.voice = matched;
-      utter.rate = 0.96;
+      // Slightly slower & crisp rate for single words / dictionary lookups
+      const wordCount = clean.split(/\s+/).length;
+      utter.rate = wordCount <= 2 ? 0.86 : 0.94;
+      utter.pitch = 1.0;
+      utter.volume = 1.0;
       window.speechSynthesis.speak(utter);
       return true;
     } catch (err) {

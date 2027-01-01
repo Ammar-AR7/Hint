@@ -344,6 +344,11 @@ pub fn suggest_typing(
     typing::suggest_completions(&state.db, &input, app_name.as_deref())
 }
 
+#[tauri::command]
+pub fn accept_typing_suggestion(app: AppHandle, text: Option<String>) {
+    typing::hook::accept_suggestion(&app, text.as_deref());
+}
+
 // --- Floating Window Controls ---
 
 #[tauri::command]

@@ -165,7 +165,17 @@ export const DictionaryView: React.FC = () => {
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => speakText(result.dictionaryEntry!.word, 'en')}
+                onClick={() => {
+                  const isAr = /[\u0600-\u06FF]/.test(result.dictionaryEntry!.word);
+                  void speakText(result.dictionaryEntry!.word, isAr ? 'ar' : 'en').then((ok) => {
+                    if (!ok && isAr) {
+                      pushToast(
+                        'لا يوجد صوت عربي مثبّت في Windows حالياً. أضفه من: الإعدادات ← الوقت واللغة ← الكلام ← إدارة الأصوات.',
+                        'warning'
+                      );
+                    }
+                  });
+                }}
               >
                 <Volume2 className="w-3.5 h-3.5" />
                 {t.common.speak}

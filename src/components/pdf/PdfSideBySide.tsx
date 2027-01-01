@@ -20,7 +20,7 @@ import {
   extractDocument,
   isTauriRuntime,
   readDocumentBytes,
-  translateDocument,
+  translateText,
   type DocumentSegment,
 } from '@/hooks/useHintIpc';
 
@@ -179,6 +179,9 @@ export const PdfSideBySide: React.FC = () => {
   const [notice, setNotice] = useState<string | null>(null);
   const [isSample, setIsSample] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [autoTranslating, setAutoTranslating] = useState(false);
+  const [translatingProgress, setTranslatingProgress] = useState<{ done: number; total: number } | null>(null);
+  const cancelAutoRef = useRef(false);
 
   const [pageIdx, setPageIdx] = useState(0);
   const [zoom, setZoom] = useState(100);
@@ -219,9 +222,50 @@ export const PdfSideBySide: React.FC = () => {
     );
   };
 
+  const translatePagesSequentially = async (initial: DocumentSegment[], startIdx = 0) => {
+    cancelAutoRef.current = false;
+    setAutoTranslating(true);
+    const total = initial.length;
+    let done = initial.filter((s) => s.translated.trim().length > 0).length;
+    setTranslatingProgress({ done, total });
+
+    // Translate active page first, then remaining pages in order
+    const order: number[] = [];
+    if (startIdx >= 0 && startIdx < total) order.push(startIdx);
+    for (let i = 0; i < total; i++) {
+      if (i !== startIdx) order.push(i);
+    }
+
+    const work = initial.map((s) => ({ ...s }));
+    const targetLang = language === 'ar' ? 'ar' : 'en';
+
+    for (const idx of order) {
+      if (cancelAutoRef.current) break;
+      const seg = work[idx];
+      if (!seg.original.trim() || seg.translated.trim()) continue;
+      try {
+        const res = await translateText({
+          text: seg.original,
+          sourceLang: 'auto',
+          targetLang,
+          source: 'doc',
+        });
+        work[idx] = { ...seg, translated: res.translatedText };
+        setSegments([...work]);
+        done += 1;
+        setTranslatingProgress({ done, total });
+      } catch {
+        // continue to next page cleanly
+      }
+    }
+    setAutoTranslating(false);
+  };
+
   const loadLocalPath = async (path: string) => {
+    cancelAutoRef.current = true;
     setLoading(true);
     setIsSample(false);
+    setTranslatingProgress(null);
     try {
       const name = path.split(/[\\/]/).pop() || path;
       const ext = name.split('.').pop()?.toLowerCase() || '';
@@ -239,27 +283,22 @@ export const PdfSideBySide: React.FC = () => {
         } else {
           replacePdfUrl(null);
         }
-        const preview = await extractDocument(path);
-        setSegments(preview?.segments ?? [{ index: 1, original: name, translated: '' }]);
-        setNotice(
-          preview?.notice ??
-            (language === 'ar'
-              ? 'تم عرض ملف PDF في العارض الأصلي. ملاحظة: استخراج نص PDF التلقائي للترجمة يحتاج لمحرك PDF/OCR عند تفعيله.'
-              : 'PDF loaded in native viewer. Automatic PDF text extraction requires the OCR/PDF parser engine.')
-        );
       } else {
         replacePdfUrl(null);
-        const translated = await translateDocument(path, language === 'ar' ? 'ar' : 'en');
-        if (translated) {
-          setSegments(translated.segments);
-          setNotice(translated.notice ?? null);
-        } else {
-          const extracted = await extractDocument(path);
-          setSegments(extracted?.segments ?? []);
-          setNotice(extracted?.notice ?? null);
-        }
       }
+
+      const preview = await extractDocument(path);
+      const extracted = preview?.segments ?? [];
+      setSegments(extracted);
+      setNotice(preview?.notice ?? null);
       pushToast(name, 'success');
+
+      if (extracted.some((s) => s.original.trim().length > 0)) {
+        // Automatically start page-by-page translation in the background!
+        setLoading(false);
+        void translatePagesSequentially(extracted, 0);
+        return;
+      }
     } catch (err) {
       pushToast(String(err), 'error');
     } finally {
@@ -446,16 +485,43 @@ export const PdfSideBySide: React.FC = () => {
         {currentSeg && currentSeg.translated ? (
           <FormattedDocumentBlock
             text={currentSeg.translated}
-            dir="rtl"
+            dir={language === 'ar' ? 'rtl' : 'ltr'}
             fontSizePx={(zoom / 100) * 14}
           />
         ) : (
           <div className="space-y-3 text-xs text-[var(--text-muted)] leading-relaxed">
-            <p className="font-semibold text-[var(--text-primary)]">
-              {language === 'ar'
-                ? 'لا توجد ترجمة آلية جاهزة لهذا الجزء بعد.'
-                : 'No automated translation available for this section yet.'}
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-semibold text-[var(--text-primary)]">
+                {autoTranslating
+                  ? language === 'ar'
+                    ? `جارٍ ترجمة الصفحة ${pageIdx + 1} تلقائياً...`
+                    : `Auto-translating page ${pageIdx + 1}...`
+                  : language === 'ar'
+                    ? 'لم تُترجم هذه الصفحة بعد.'
+                    : 'This page has not been translated yet.'}
+              </p>
+              {currentSeg?.original?.trim() && !autoTranslating && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void translatePagesSequentially(segments, pageIdx)}
+                >
+                  {language === 'ar' ? 'ترجمة الآن' : 'Translate Now'}
+                </Button>
+              )}
+            </div>
+            {currentSeg?.original?.trim() && (
+              <div className="p-3 rounded-xl border border-[var(--border-subtle)] bg-slate-500/5 space-y-1.5">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  {language === 'ar' ? 'النص المستخرج (قبل الترجمة)' : 'Extracted Text'}
+                </div>
+                <FormattedDocumentBlock
+                  text={currentSeg.original}
+                  dir="ltr"
+                  fontSizePx={Math.max(12, (zoom / 100) * 13)}
+                />
+              </div>
+            )}
             {notice && (
               <div className="p-3 rounded-xl border border-[var(--brand-accent)]/35 bg-[var(--brand-accent)]/10 text-[var(--text-primary)]/85">
                 {notice}
@@ -596,6 +662,44 @@ export const PdfSideBySide: React.FC = () => {
           </div>
         </div>
       </Card>
+
+      {translatingProgress && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl border border-[var(--brand-primary)]/30 bg-[var(--brand-primary)]/10 text-xs">
+          <div className="flex items-center gap-2 font-semibold">
+            {autoTranslating && <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--brand-primary)]" />}
+            <span>
+              {autoTranslating
+                ? language === 'ar'
+                  ? `جارٍ الترجمة التلقائية: ${translatingProgress.done} / ${translatingProgress.total} صفحة`
+                  : `Auto-translating: ${translatingProgress.done} / ${translatingProgress.total} pages`
+                : language === 'ar'
+                  ? `اكتملت ترجمة ${translatingProgress.done} / ${translatingProgress.total} صفحة`
+                  : `Translated ${translatingProgress.done} / ${translatingProgress.total} pages`}
+            </span>
+          </div>
+          {autoTranslating ? (
+            <button
+              type="button"
+              onClick={() => {
+                cancelAutoRef.current = true;
+              }}
+              className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline"
+            >
+              {language === 'ar' ? 'إيقاف مؤقت' : 'Pause'}
+            </button>
+          ) : (
+            translatingProgress.done < translatingProgress.total && (
+              <button
+                type="button"
+                onClick={() => void translatePagesSequentially(segments, pageIdx)}
+                className="text-xs font-bold text-[var(--brand-primary)] hover:underline"
+              >
+                {language === 'ar' ? 'متابعة الترجمة' : 'Resume'}
+              </button>
+            )
+          )}
+        </div>
+      )}
 
       {notice && hasDocument && (
         <div className="flex items-start gap-2.5 p-3 rounded-xl border border-[var(--brand-accent)]/30 bg-[var(--brand-accent)]/10 text-xs">

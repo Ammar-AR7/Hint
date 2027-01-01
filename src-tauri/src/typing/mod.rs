@@ -1,3 +1,5 @@
+pub mod hook;
+
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
@@ -265,6 +267,20 @@ pub fn suggest_completions(
     let trie = global_trie();
     let segmented = trie.segment_word(input);
     let mut suggestions = trie.prefix_lookup(input, 5);
+
+    // Pull additional completions from the 140K FreeDict SQLite dictionary (< 1ms)
+    if suggestions.len() < 5 && !code_detected {
+        let extra = crate::dictionary::suggest_words_from_freedict(input, 6);
+        for w in extra {
+            if !suggestions.iter().any(|s| s.eq_ignore_ascii_case(&w)) {
+                suggestions.push(w);
+                if suggestions.len() >= 5 {
+                    break;
+                }
+            }
+        }
+    }
+
     if let Some(ref seg) = segmented {
         if !suggestions.contains(seg) {
             suggestions.insert(0, seg.clone());
