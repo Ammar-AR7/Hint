@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   Layers,
   Search,
   Star,
@@ -190,6 +191,17 @@ export const DictionaryView: React.FC = () => {
   const clearRecent = () => {
     setRecent([]);
     saveRecentLookups([]);
+  };
+
+  const handleCopy = async (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    try {
+      await navigator.clipboard.writeText(clean);
+      pushToast(t.common.copied, 'success');
+    } catch {
+      pushToast(clean.slice(0, 24), 'info');
+    }
   };
 
   useEffect(() => {
@@ -635,7 +647,10 @@ export const DictionaryView: React.FC = () => {
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-2 min-w-0">
               <div className="flex items-center gap-3 flex-wrap">
-                <h3 dir="auto" className="text-[28px] leading-tight font-extrabold tracking-tight">
+                <h3
+                  dir="auto"
+                  className="text-[28px] leading-tight font-extrabold tracking-tight select-text"
+                >
                   {result.dictionaryEntry.word}
                 </h3>
                 {result.dictionaryEntry.phonetic && (
@@ -691,6 +706,17 @@ export const DictionaryView: React.FC = () => {
               })()}
               <Button
                 size="sm"
+                variant="outline"
+                onClick={() =>
+                  void handleCopy(primaryTranslationSummary || result.dictionaryEntry!.word)
+                }
+                title={t.common.copy}
+              >
+                <Copy className="w-3.5 h-3.5" />
+                {t.common.copy}
+              </Button>
+              <Button
+                size="sm"
                 variant="ghost"
                 onClick={() => toggleFav(`dict:${result.dictionaryEntry!.word}`)}
               >
@@ -707,13 +733,22 @@ export const DictionaryView: React.FC = () => {
 
           {/* 3. Primary Arabic Translation Summary Strip (answer in < 1 second) */}
           {primaryTranslationSummary && (
-            <div className="px-4 py-2.5 rounded-xl bg-[var(--primary-soft)] border border-[var(--brand-primary)]/20">
+            <div className="px-4 py-2.5 rounded-xl bg-[var(--primary-soft)] border border-[var(--brand-primary)]/20 flex items-center justify-between gap-3">
               <p
                 dir={/[\u0600-\u06FF]/.test(result.dictionaryEntry.word) ? 'ltr' : 'rtl'}
-                className="text-base font-bold text-[var(--brand-primary)] leading-relaxed"
+                className="text-base font-bold text-[var(--brand-primary)] leading-relaxed select-text flex-1 min-w-0"
               >
                 {primaryTranslationSummary}
               </p>
+              <button
+                type="button"
+                onClick={() => void handleCopy(primaryTranslationSummary)}
+                title={t.common.copy}
+                aria-label={t.common.copy}
+                className="p-1.5 rounded-lg text-[var(--brand-primary)]/80 hover:text-[var(--brand-primary)] hover:bg-[var(--brand-primary)]/10 transition-colors shrink-0"
+              >
+                <Copy className="w-4 h-4" />
+              </button>
             </div>
           )}
 
@@ -774,35 +809,58 @@ export const DictionaryView: React.FC = () => {
                       const { def, example } = splitDefAndExample(sense.enDefinition);
                       const finalEx = sense.exampleEn || example;
                       return (
-                        <div key={`${pos}-${idx}`} className="py-2.5 first:pt-1 last:pb-1 space-y-1">
+                        <div key={`${pos}-${idx}`} className="py-2.5 first:pt-1 last:pb-1 space-y-1 group">
                           <div className="flex items-start gap-2">
                             <span className="text-xs font-bold text-[var(--brand-primary)] tabular-nums mt-0.5 shrink-0">
                               {idx + 1}.
                             </span>
                             <div className="flex-1 min-w-0 space-y-1">
                               {sense.arTranslation && (
-                                <p dir="auto" className="text-sm font-bold text-[var(--text-primary)] leading-snug">
+                                <p
+                                  dir="auto"
+                                  className="text-sm font-bold text-[var(--text-primary)] leading-snug select-text"
+                                >
                                   {sense.arTranslation}
                                 </p>
                               )}
                               {def && (
-                                <p dir="ltr" className="text-xs text-[var(--text-muted)] leading-relaxed">
+                                <p
+                                  dir="ltr"
+                                  className="text-xs text-[var(--text-muted)] leading-relaxed select-text"
+                                >
                                   {def}
                                 </p>
                               )}
                               {finalEx && (
                                 <div className="ps-2.5 border-s border-[var(--brand-accent)]/50 space-y-0.5 pt-0.5">
-                                  <p dir="ltr" className="text-xs italic text-[var(--text-primary)]/80">
+                                  <p
+                                    dir="ltr"
+                                    className="text-xs italic text-[var(--text-primary)]/80 select-text"
+                                  >
                                     “{finalEx}”
                                   </p>
                                   {sense.exampleAr && (
-                                    <p dir="rtl" className="text-[11px] text-[var(--text-muted)]">
+                                    <p
+                                      dir="rtl"
+                                      className="text-[11px] text-[var(--text-muted)] select-text"
+                                    >
                                       {sense.exampleAr}
                                     </p>
                                   )}
                                 </div>
                               )}
                             </div>
+                            {(sense.arTranslation || def) && (
+                              <button
+                                type="button"
+                                onClick={() => void handleCopy(sense.arTranslation || def)}
+                                title={t.common.copy}
+                                aria-label={t.common.copy}
+                                className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--brand-primary)] hover:bg-slate-500/10 opacity-60 group-hover:opacity-100 focus:opacity-100 transition-opacity shrink-0"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -982,20 +1040,31 @@ export const DictionaryView: React.FC = () => {
             {result.acronymEntry.meanings.map((m, i) => (
               <div
                 key={`${m.domain}-${i}`}
-                className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-slate-500/5 space-y-1.5"
+                className="group p-3.5 rounded-xl border border-[var(--border-subtle)] bg-slate-500/5 space-y-1.5"
               >
-                <Badge variant="success">
-                  <Layers className="w-3 h-3" />
-                  {language === 'ar' ? m.domainAr : m.domain}
-                </Badge>
-                <p dir="ltr" className="text-sm font-bold">
+                <div className="flex items-center justify-between gap-2">
+                  <Badge variant="success">
+                    <Layers className="w-3 h-3" />
+                    {language === 'ar' ? m.domainAr : m.domain}
+                  </Badge>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy(`${m.fullForm} — ${m.arTranslation}`)}
+                    title={t.common.copy}
+                    aria-label={t.common.copy}
+                    className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--brand-primary)] hover:bg-slate-500/10 opacity-60 group-hover:opacity-100 focus:opacity-100 transition-opacity shrink-0"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <p dir="ltr" className="text-sm font-bold select-text">
                   {m.fullForm}
                 </p>
-                <p className="text-sm text-[var(--brand-primary)] font-semibold">
+                <p className="text-sm text-[var(--brand-primary)] font-semibold select-text">
                   {m.arTranslation}
                 </p>
                 {m.descriptionAr && (
-                  <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                  <p className="text-xs text-[var(--text-muted)] leading-relaxed select-text">
                     {language === 'ar' ? m.descriptionAr : m.descriptionEn ?? m.descriptionAr}
                   </p>
                 )}

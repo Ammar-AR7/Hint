@@ -393,6 +393,73 @@ mod win_hotkeys {
     static SWALLOW_NEXT_UP_MSG: std::sync::atomic::AtomicU32 =
         std::sync::atomic::AtomicU32::new(0);
 
+    fn clean_point_text(raw: &str) -> Option<String> {
+        let trimmed = raw
+            .trim()
+            .trim_matches(|c: char| {
+                !c.is_alphanumeric()
+                    && !('\u{0600}'..='\u{06FF}').contains(&c)
+                    && c != '-'
+                    && c != '_'
+            });
+        let char_len = trimmed.chars().count();
+        if char_len < 2 || char_len > 64 {
+            return None;
+        }
+        if trimmed.split_whitespace().count() > 4 {
+            return None;
+        }
+        Some(trimmed.to_string())
+    }
+
+    /// Tries to read the word directly under `(x, y)` via Windows UI Automation
+    /// (`ElementFromPoint` -> `TextPattern::RangeFromPoint` -> `ExpandToEnclosingUnit(Word)`).
+    fn capture_word_at_point_uia(x: i32, y: i32) -> Option<String> {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+            COINIT_APARTMENTTHREADED,
+        };
+        use windows::Win32::UI::Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationTextPattern, TextUnit_Word,
+            UIA_TextPatternId,
+        };
+
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let should_uninit = hr.is_ok();
+            let result = (|| -> Option<String> {
+                let uia: IUIAutomation =
+                    CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+                let elem = uia.ElementFromPoint(POINT { x, y }).ok()?;
+
+                if let Ok(pat) = elem.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
+                    if let Ok(range) = pat.RangeFromPoint(POINT { x, y }) {
+                        if range.ExpandToEnclosingUnit(TextUnit_Word).is_ok() {
+                            if let Ok(bstr) = range.GetText(128) {
+                                if let Some(word) = clean_point_text(&bstr.to_string()) {
+                                    return Some(word);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Fallback: short control Name (e.g., button label, menu item, link text)
+                if let Ok(name) = elem.CurrentName() {
+                    if let Some(word) = clean_point_text(&name.to_string()) {
+                        return Some(word);
+                    }
+                }
+                None
+            })();
+            if should_uninit {
+                CoUninitialize();
+            }
+            result
+        }
+    }
+
     static MOUSE_CFG: OnceLock<Mutex<GlobalShortcutsConfig>> = OnceLock::new();
     static MOUSE_APP: OnceLock<AppHandle> = OnceLock::new();
 
@@ -642,11 +709,21 @@ mod win_hotkeys {
                             }
                         }
 
-                        let text = if changed {
+                        let mut text = if changed {
                             read_clipboard_unicode().unwrap_or_default()
                         } else {
                             String::new()
                         };
+
+                        // No selection highlighted -> capture the word directly under the mouse cursor
+                        // via UI Automation RangeFromPoint, falling back to cropped Windows.Media.Ocr.
+                        if text.trim().is_empty() {
+                            if let Some(w) = capture_word_at_point_uia(click_pos.x, click_pos.y)
+                                .or_else(|| crate::ocr::ocr_word_at_point(click_pos.x, click_pos.y))
+                            {
+                                text = w;
+                            }
+                        }
 
                         // Only show the floating popup — never show or focus WIN_MAIN
                         window_mgr::show_translation_popup_at_cursor(
@@ -654,7 +731,7 @@ mod win_hotkeys {
                             Some(click_pos.x + 14),
                             Some(click_pos.y + 18),
                         );
-                        if changed && !text.is_empty() {
+                        if !text.trim().is_empty() {
                             let json_text =
                                 serde_json::to_string(&text).unwrap_or_else(|_| "\"\"".into());
                             let app_eval = app_clone.clone();

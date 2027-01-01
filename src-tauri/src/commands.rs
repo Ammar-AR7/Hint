@@ -26,6 +26,8 @@ pub struct AppStatusPayload {
     pub active_model_tier: Option<String>,
     pub models_installed: usize,
     pub shortcuts_status: GlobalShortcutsStatus,
+    pub typing_accept_key: String,
+    pub typing_nav_mode: String,
 }
 
 #[tauri::command]
@@ -45,6 +47,14 @@ pub fn get_app_status(app: AppHandle, state: State<'_, AppState>) -> AppStatusPa
         .db
         .get_setting("code_aware_mode")
         .unwrap_or_else(|| "auto_pause".into());
+    let typing_accept_key = state
+        .db
+        .get_setting("typing_accept_key")
+        .unwrap_or_else(|| "Tab".into());
+    let typing_nav_mode = state
+        .db
+        .get_setting("typing_nav_mode")
+        .unwrap_or_else(|| "Alt+Arrows".into());
     let manifest = models::load_manifest();
     let model_list = models::list_models();
     let models_installed = model_list.iter().filter(|m| m.installed).count();
@@ -61,6 +71,8 @@ pub fn get_app_status(app: AppHandle, state: State<'_, AppState>) -> AppStatusPa
         active_model_tier: manifest.active_tier,
         models_installed,
         shortcuts_status: shortcuts::current_status(),
+        typing_accept_key,
+        typing_nav_mode,
     }
 }
 
@@ -76,6 +88,8 @@ pub fn set_app_setting(
         state.tray.update_locale(&value);
     } else if key == "typing_enabled" {
         state.tray.update_typing_enabled(value != "false");
+    } else if key == "typing_accept_key" || key == "typing_nav_mode" {
+        typing::hook::load_shortcuts_from_db(&state.db);
     } else if key == "smart_routing" {
         let mut m = models::load_manifest();
         m.smart_routing = value != "false";
@@ -145,8 +159,14 @@ pub fn delete_history_item(state: State<'_, AppState>, id: i64) -> Result<(), St
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn clear_history(state: State<'_, AppState>, keep_favorites: Option<bool>) -> Result<(), String> {
-    state.db.clear_history(keep_favorites.unwrap_or(true))
+pub fn clear_history(
+    state: State<'_, AppState>,
+    keep_favorites: Option<bool>,
+    source_type: Option<String>,
+) -> Result<(), String> {
+    state
+        .db
+        .clear_history(keep_favorites.unwrap_or(false), source_type.as_deref())
 }
 
 // --- Custom Glossary ---
@@ -328,8 +348,19 @@ pub fn export_document(
     dest_path: String,
     mode: String,
     format: String,
+    font_family_ar: Option<String>,
+    font_family_en: Option<String>,
+    font_scale_pct: Option<f32>,
 ) -> Result<String, String> {
-    documents::export_document(&segments, &dest_path, &mode, &format)
+    documents::export_document(
+        &segments,
+        &dest_path,
+        &mode,
+        &format,
+        font_family_ar.as_deref(),
+        font_family_en.as_deref(),
+        font_scale_pct,
+    )
 }
 
 // --- OCR & TTS ---

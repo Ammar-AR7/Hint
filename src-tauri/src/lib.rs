@@ -42,6 +42,7 @@ pub fn run() {
         .unwrap_or(true);
     tray_state.update_locale(&locale);
     tray_state.update_typing_enabled(typing_enabled);
+    typing::hook::load_shortcuts_from_db(&database);
 
     let app_state = AppState {
         db: Arc::new(database),

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
@@ -42,6 +42,159 @@ pub fn map_arrow_delta(is_rtl: bool, is_right_arrow: bool) -> i32 {
         1
     } else {
         -1
+    }
+}
+
+// Configurable typing suggestion-bar shortcuts (lock-free atomics for WH_KEYBOARD_LL):
+//   ACCEPT_MODE: 0=Tab, 1=Enter, 2=Ctrl+Space, 3=Alt+Space, 4=Ctrl+Enter, 5=Shift+Tab
+//   NAV_MODE:    0=Alt+Arrows, 1=Ctrl+Arrows, 2=Ctrl+Shift+Arrows, 3=UpDown
+static ACCEPT_MODE: AtomicU8 = AtomicU8::new(0);
+static NAV_MODE: AtomicU8 = AtomicU8::new(0);
+
+pub fn parse_accept_mode(spec: &str) -> u8 {
+    match spec.trim() {
+        "Enter" => 1,
+        "Ctrl+Space" => 2,
+        "Alt+Space" => 3,
+        "Ctrl+Enter" => 4,
+        "Shift+Tab" => 5,
+        _ => 0,
+    }
+}
+
+pub fn parse_nav_mode(spec: &str) -> u8 {
+    match spec.trim() {
+        "Ctrl+Arrows" => 1,
+        "Ctrl+Shift+Arrows" => 2,
+        "UpDown" => 3,
+        _ => 0,
+    }
+}
+
+pub fn set_typing_shortcuts(accept_key: &str, nav_mode: &str) {
+    ACCEPT_MODE.store(parse_accept_mode(accept_key), Ordering::SeqCst);
+    NAV_MODE.store(parse_nav_mode(nav_mode), Ordering::SeqCst);
+}
+
+pub fn load_shortcuts_from_db(db: &crate::db::Database) {
+    let accept = db
+        .get_setting("typing_accept_key")
+        .unwrap_or_else(|| "Tab".into());
+    let nav = db
+        .get_setting("typing_nav_mode")
+        .unwrap_or_else(|| "Alt+Arrows".into());
+    set_typing_shortcuts(&accept, &nav);
+}
+
+pub fn shortcut_labels() -> (&'static str, &'static str, &'static str) {
+    let accept_label = match ACCEPT_MODE.load(Ordering::Relaxed) {
+        1 => "Enter",
+        2 => "Ctrl+Space",
+        3 => "Alt+Space",
+        4 => "Ctrl+Enter",
+        5 => "Shift+Tab",
+        _ => "Tab",
+    };
+    let (nav_label, num_prefix) = match NAV_MODE.load(Ordering::Relaxed) {
+        1 => ("Ctrl+←→", "Ctrl+"),
+        2 => ("C+S+←→", "C+S+"),
+        3 => ("↑↓", "Alt+"),
+        _ => ("Alt+←→", "Alt+"),
+    };
+    (accept_label, nav_label, num_prefix)
+}
+
+pub fn matches_accept_key(mode: u8, vk: u32, ctrl: bool, alt: bool, shift: bool, win: bool) -> bool {
+    if win {
+        return false;
+    }
+    const VK_TAB_CODE: u32 = 0x09;
+    const VK_RETURN_CODE: u32 = 0x0D;
+    const VK_SPACE_CODE: u32 = 0x20;
+    match mode {
+        1 => vk == VK_RETURN_CODE && !ctrl && !alt && !shift,
+        2 => vk == VK_SPACE_CODE && ctrl && !alt && !shift,
+        3 => vk == VK_SPACE_CODE && alt && !ctrl && !shift,
+        4 => vk == VK_RETURN_CODE && ctrl && !alt && !shift,
+        5 => vk == VK_TAB_CODE && shift && !ctrl && !alt,
+        _ => vk == VK_TAB_CODE && !ctrl && !alt && !shift,
+    }
+}
+
+pub fn matches_nav_key(
+    mode: u8,
+    vk: u32,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    win: bool,
+    is_rtl: bool,
+) -> Option<i32> {
+    if win {
+        return None;
+    }
+    const VK_LEFT_CODE: u32 = 0x25;
+    const VK_UP_CODE: u32 = 0x26;
+    const VK_RIGHT_CODE: u32 = 0x27;
+    const VK_DOWN_CODE: u32 = 0x28;
+    match mode {
+        1 => {
+            if ctrl && !alt && !shift && (vk == VK_LEFT_CODE || vk == VK_RIGHT_CODE) {
+                Some(map_arrow_delta(is_rtl, vk == VK_RIGHT_CODE))
+            } else {
+                None
+            }
+        }
+        2 => {
+            if ctrl && shift && !alt && (vk == VK_LEFT_CODE || vk == VK_RIGHT_CODE) {
+                Some(map_arrow_delta(is_rtl, vk == VK_RIGHT_CODE))
+            } else {
+                None
+            }
+        }
+        3 => {
+            if !ctrl && !alt && !shift {
+                if vk == VK_DOWN_CODE {
+                    Some(1)
+                } else if vk == VK_UP_CODE {
+                    Some(-1)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+        _ => {
+            if alt && !ctrl && !shift && (vk == VK_LEFT_CODE || vk == VK_RIGHT_CODE) {
+                Some(map_arrow_delta(is_rtl, vk == VK_RIGHT_CODE))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+pub fn matches_quick_num_key(
+    mode: u8,
+    vk: u32,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    win: bool,
+) -> Option<usize> {
+    if win || !(0x31..=0x34).contains(&vk) {
+        return None;
+    }
+    let ok = match mode {
+        1 => ctrl && !alt && !shift,
+        2 => ctrl && shift && !alt,
+        _ => alt && !ctrl && !shift,
+    };
+    if ok {
+        Some((vk - 0x31) as usize)
+    } else {
+        None
     }
 }
 
@@ -526,7 +679,7 @@ mod win_hook {
         GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VK_BACK, VK_CAPITAL,
         VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LMENU, VK_LSHIFT,
         VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN,
-        VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+        VK_SHIFT, VK_SPACE, VK_UP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetSystemMetrics,
@@ -622,25 +775,23 @@ mod win_hook {
                 let win = key_down(VK_LWIN.0) || key_down(VK_RWIN.0);
 
                 if SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) {
-                    if alt && !ctrl && !win {
-                        if kb.vkCode == VK_RIGHT.0 as u32 || kb.vkCode == VK_LEFT.0 as u32 {
-                            let is_rtl = CURRENT_IS_RTL.load(Ordering::Relaxed);
-                            let delta = map_arrow_delta(is_rtl, kb.vkCode == VK_RIGHT.0 as u32);
-                            if let Some(tx) = EVENT_TX.get() {
-                                let _ = tx.send(HookEvent::MoveSelection(delta));
-                            }
-                            return LRESULT(1);
-                        }
-                        if (0x31..=0x34).contains(&kb.vkCode) {
-                            let idx = (kb.vkCode - 0x31) as usize;
-                            if let Some(tx) = EVENT_TX.get() {
-                                let _ = tx.send(HookEvent::AcceptIndex(idx));
-                            }
-                            return LRESULT(1);
-                        }
-                    }
+                    let nav_mode = NAV_MODE.load(Ordering::Relaxed);
+                    let accept_mode = ACCEPT_MODE.load(Ordering::Relaxed);
+                    let is_rtl = CURRENT_IS_RTL.load(Ordering::Relaxed);
 
-                    if kb.vkCode == VK_TAB.0 as u32 && !ctrl && !alt && !shift && !win {
+                    if let Some(delta) = matches_nav_key(nav_mode, kb.vkCode, ctrl, alt, shift, win, is_rtl) {
+                        if let Some(tx) = EVENT_TX.get() {
+                            let _ = tx.send(HookEvent::MoveSelection(delta));
+                        }
+                        return LRESULT(1);
+                    }
+                    if let Some(idx) = matches_quick_num_key(nav_mode, kb.vkCode, ctrl, alt, shift, win) {
+                        if let Some(tx) = EVENT_TX.get() {
+                            let _ = tx.send(HookEvent::AcceptIndex(idx));
+                        }
+                        return LRESULT(1);
+                    }
+                    if matches_accept_key(accept_mode, kb.vkCode, ctrl, alt, shift, win) {
                         if let Some(tx) = EVENT_TX.get() {
                             let _ = tx.send(HookEvent::AcceptActive);
                         }
@@ -1289,6 +1440,7 @@ mod win_hook {
         if !SUGGESTIONS_VISIBLE.load(Ordering::Relaxed) {
             return;
         }
+        let (accept_label, nav_label, num_prefix) = shortcut_labels();
         let payload = serde_json::json!({
             "input": prefix,
             "suggestions": suggestions,
@@ -1296,6 +1448,9 @@ mod win_hook {
             "segmented": segmented,
             "code_detected": code_detected,
             "is_rtl": is_rtl,
+            "accept_label": accept_label,
+            "nav_label": nav_label,
+            "num_prefix": num_prefix,
         });
         let json_str = payload
             .to_string()
@@ -1386,6 +1541,7 @@ mod win_hook {
         let work = get_monitor_work_area(anchor.left, anchor.bottom);
         let (cx, cy) = compute_bar_position(anchor, BAR_WIDTH, BAR_HEIGHT, work, is_rtl);
 
+        let (accept_label, nav_label, num_prefix) = shortcut_labels();
         let payload = serde_json::json!({
             "input": prefix,
             "suggestions": res.suggestions,
@@ -1393,6 +1549,9 @@ mod win_hook {
             "segmented": res.segmented.is_some(),
             "code_detected": res.code_detected,
             "is_rtl": is_rtl,
+            "accept_label": accept_label,
+            "nav_label": nav_label,
+            "num_prefix": num_prefix,
         });
         let json_str = payload
             .to_string()

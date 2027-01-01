@@ -185,7 +185,7 @@ const FormattedDocumentBlock: React.FC<{
 };
 
 export const PdfSideBySide: React.FC = () => {
-  const { language, pushToast } = useAppStore();
+  const { language, arabicFont, englishFont, pushToast } = useAppStore();
   const t = getTranslations(language);
 
   const [fileName, setFileName] = useState<string>('');
@@ -199,6 +199,8 @@ export const PdfSideBySide: React.FC = () => {
   const [autoTranslating, setAutoTranslating] = useState(false);
   const [translatingProgress, setTranslatingProgress] = useState<{ done: number; total: number } | null>(null);
   const [viewMode, setViewMode] = useState<'visual' | 'text'>('visual');
+  const [exportFont, setExportFont] = useState<string>(arabicFont || 'Noto Sans Arabic');
+  const [exportFontScale, setExportFontScale] = useState<number>(100);
   const cancelAutoRef = useRef(false);
   const jobIdRef = useRef(0);
 
@@ -220,6 +222,38 @@ export const PdfSideBySide: React.FC = () => {
       if (pdfUrl) URL.revokeObjectURL(pdfUrl);
     };
   }, [pdfUrl]);
+
+  // Live DOM auto-fitter for overlaid visual translation blocks so text never clips or overlaps
+  useEffect(() => {
+    const runFit = () => {
+      const scale = exportFontScale / 100;
+      const nodes = document.querySelectorAll<HTMLElement>('.hint-live-tr-block');
+      nodes.forEach((el) => {
+        const parent = el.parentElement;
+        if (!parent) return;
+        const pw = parent.clientWidth || 640;
+        const baseCqw = parseFloat(el.getAttribute('data-base-cqw') || '1.15');
+        let px = Math.max(7.5, ((baseCqw * pw) / 100) * scale);
+        el.style.fontSize = `${px.toFixed(2)}px`;
+        let guard = 0;
+        while (
+          guard < 36 &&
+          px > 7 &&
+          (el.scrollHeight > el.clientHeight + 1.5 || el.scrollWidth > el.clientWidth + 1.5)
+        ) {
+          px -= 0.45;
+          el.style.fontSize = `${px.toFixed(2)}px`;
+          guard += 1;
+        }
+      });
+    };
+    const raf = requestAnimationFrame(runFit);
+    window.addEventListener('resize', runFit);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', runFit);
+    };
+  }, [segments, zoom, viewMode, exportFont, exportFontScale, swapped]);
 
   const replacePdfUrl = (next: string | null) => {
     setPdfUrl((prev) => {
@@ -467,7 +501,11 @@ export const PdfSideBySide: React.FC = () => {
       );
       return;
     }
-    const out = await exportDocument(fileName, { mode, format }, segments);
+    const out = await exportDocument(fileName, { mode, format }, segments, {
+      arabicFont: exportFont,
+      englishFont,
+      fontScalePct: exportFontScale,
+    });
     if (out) {
       pushToast(
         language === 'ar'
@@ -662,11 +700,12 @@ export const PdfSideBySide: React.FC = () => {
                   {blocks.map((b) => {
                     const txt = b.translated?.trim() || b.original;
                     const bRtl = isArabicText(txt);
-                    const fsCqw = Math.min(2.7, Math.max(0.92, b.font_scale * 1.25));
+                    const fsCqw = Math.min(2.3, Math.max(0.82, b.font_scale * 1.15));
                     return (
                       <div
                         key={`tr-b-${seg.index}-${b.id}`}
                         dir={bRtl ? 'rtl' : 'ltr'}
+                        data-base-cqw={fsCqw.toFixed(2)}
                         style={{
                           left: `${b.x_pct}%`,
                           top: `${b.y_pct}%`,
@@ -674,11 +713,17 @@ export const PdfSideBySide: React.FC = () => {
                           height: `${b.h_pct}%`,
                           backgroundColor: b.bg_hex || '#FFFFFF',
                           color: b.text_hex || '#111827',
-                          fontWeight: b.is_heading ? 700 : 400,
-                          fontSize: `${fsCqw.toFixed(2)}cqw`,
+                          fontFamily: bRtl
+                            ? `'${exportFont}', 'Noto Sans Arabic', sans-serif`
+                            : `'${englishFont}', 'IBM Plex Sans Arabic', sans-serif`,
+                          fontWeight: b.is_bold || b.is_heading ? 700 : 400,
+                          fontStyle: b.is_italic ? 'italic' : 'normal',
+                          textAlign: bRtl ? 'right' : 'left',
+                          whiteSpace: 'pre-line',
+                          fontSize: `${(fsCqw * (exportFontScale / 100)).toFixed(2)}cqw`,
                           opacity: b.translated?.trim() ? 1 : 0.72,
                         }}
-                        className="absolute rounded-[3px] px-1 py-0.5 leading-snug overflow-hidden break-words select-text flex items-start"
+                        className="hint-live-tr-block absolute rounded-[3px] px-1 py-0.5 leading-snug overflow-hidden break-words select-text flex flex-col justify-start"
                         title={b.original}
                       >
                         {txt}
@@ -692,7 +737,7 @@ export const PdfSideBySide: React.FC = () => {
                     <FormattedDocumentBlock
                       text={seg.translated}
                       dir={trDocIsAr ? 'rtl' : 'ltr'}
-                      fontSizePx={scaleFactor * 14}
+                      fontSizePx={scaleFactor * 14 * (exportFontScale / 100)}
                     />
                   ) : (
                     <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
@@ -859,6 +904,33 @@ export const PdfSideBySide: React.FC = () => {
             <span className="text-xs font-semibold">{t.pdf.syncedScroll}</span>
             <Switch checked={syncedScroll} onChange={setSyncedScroll} />
           </div>
+
+          <select
+            value={exportFont}
+            onChange={(e) => setExportFont(e.target.value)}
+            title={language === 'ar' ? 'خط الترجمة والتصدير' : 'Translation & export font'}
+            className="h-8 px-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/30"
+          >
+            <option value="Noto Sans Arabic">Noto Sans Arabic</option>
+            <option value="IBM Plex Sans Arabic">IBM Plex Sans Arabic</option>
+            <option value="Cairo">Cairo</option>
+            <option value="Tajawal">Tajawal</option>
+            <option value="Amiri">Amiri</option>
+            <option value="Segoe UI">Segoe UI</option>
+            <option value="Tahoma">Tahoma</option>
+          </select>
+
+          <select
+            value={exportFontScale}
+            onChange={(e) => setExportFontScale(Number(e.target.value))}
+            title={language === 'ar' ? 'حجم خط الترجمة' : 'Translation font size'}
+            className="h-8 px-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/30"
+          >
+            <option value={85}>85%</option>
+            <option value={100}>100%</option>
+            <option value={115}>115%</option>
+            <option value={125}>125%</option>
+          </select>
 
           <div className="relative">
             <Button size="sm" onClick={() => setExportOpen((o) => !o)} disabled={!hasDocument}>

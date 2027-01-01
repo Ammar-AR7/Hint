@@ -15,6 +15,9 @@ interface LiveSuggestionsPayload {
   segmented?: boolean;
   code_detected?: boolean;
   is_rtl?: boolean;
+  accept_label?: string;
+  nav_label?: string;
+  num_prefix?: string;
 }
 
 const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
@@ -26,6 +29,9 @@ export const SuggestionBar: React.FC = () => {
   const [items, setItems] = useState<SuggestionItem[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [isRtl, setIsRtl] = useState(language === 'ar');
+  const [acceptLabel, setAcceptLabel] = useState('Tab');
+  const [navLabel, setNavLabel] = useState('Alt+←→');
+  const [numPrefix, setNumPrefix] = useState('Alt+');
 
   const applyPayload = (payload: LiveSuggestionsPayload) => {
     const rawList = (payload.suggestions ?? []).slice(0, 4);
@@ -44,6 +50,9 @@ export const SuggestionBar: React.FC = () => {
         ? payload.is_rtl
         : ARABIC_RE.test(payload.input || rawList[0] || '');
     setIsRtl(detectedRtl);
+    if (payload.accept_label) setAcceptLabel(payload.accept_label);
+    if (payload.nav_label) setNavLabel(payload.nav_label);
+    if (payload.num_prefix) setNumPrefix(payload.num_prefix);
     const idx =
       typeof payload.active_index === 'number' && payload.active_index >= 0
         ? Math.min(payload.active_index, Math.max(0, next.length - 1))
@@ -172,7 +181,7 @@ export const SuggestionBar: React.FC = () => {
                     : 'bg-slate-500/15 text-[var(--text-muted)]'
                 )}
               >
-                {isActive ? 'Tab' : `Alt+${idx + 1}`}
+                {isActive ? acceptLabel : `${numPrefix}${idx + 1}`}
               </kbd>
               <span dir="auto" className="max-w-[130px] truncate">{item.text}</span>
             </button>
@@ -183,13 +192,13 @@ export const SuggestionBar: React.FC = () => {
           <span
             title={
               isRtl
-                ? 'تنقل بالـ Alt+←→ (يسار للتالي، يمين للسابق) ثم Tab'
-                : 'Navigate with Alt+←→ then press Tab or Alt+1..4'
+                ? `تنقل بـ ${navLabel} ثم اضغط ${acceptLabel} أو ${numPrefix}رقم`
+                : `Navigate with ${navLabel} then press ${acceptLabel} or ${numPrefix}1..4`
             }
             dir="ltr"
             className="ms-0.5 ps-1.5 border-s border-[var(--border-subtle)] text-[9px] font-mono text-[var(--text-muted)] shrink-0 whitespace-nowrap"
           >
-            Alt+←→
+            {navLabel}
           </span>
         )}
       </div>

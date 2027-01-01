@@ -234,9 +234,21 @@ fn translate_single_chunk(text: &str, source_lang: &str, target_lang: &str, pres
     } else {
         ""
     };
-    let prompt = format!(
-        "Translate the following {source_name} text into {target_name}. Output ONLY the translation without any notes, quotes, or explanation. Preserve code, numbers, URLs, and tokens like __HINT_SHIELD_0__ verbatim.{marker_note}\n\n{text}"
-    );
+    let prompt = if !preserve_markers && text.split_whitespace().count() <= 3 && !text.contains('\n') {
+        if target_lang == "ar" {
+            format!(
+                "You are an expert English-Arabic dictionary & technical translator. For the term \"{text}\":\n- If it is a common word/phrase, output its top accurate Arabic meanings comma-separated (e.g., يجري، يركض، يشغّل).\n- If it is a software tool, library, framework, acronym, or brand/technical term (like Vitest, Docker, React, API), DO NOT only transliterate it; instead give a concise 1-line Arabic explanation of what it is/does.\nOutput ONLY the Arabic result with no intro, quotes, or English repetition."
+            )
+        } else {
+            format!(
+                "You are an expert Arabic-English dictionary translator. For the term \"{text}\":\n- Give the top accurate English meanings comma-separated, or a concise 1-line English explanation if it is a technical/proper term.\nOutput ONLY the English result with no intro or quotes."
+            )
+        }
+    } else {
+        format!(
+            "Translate the following {source_name} text into {target_name}. Output ONLY the translation without any notes, quotes, or explanation. Preserve code, numbers, URLs, and tokens like __HINT_SHIELD_0__ verbatim.{marker_note}\n\n{text}"
+        )
+    };
     let max_tokens = ((text.chars().count() / 2) + 256).clamp(384, 1536);
 
     let payload = json!({

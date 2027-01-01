@@ -56,6 +56,8 @@ export const HistoryView: React.FC = () => {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return history.filter((item) => {
+      // Document translations are excluded from "All" — visible only under their own tab if any legacy rows exist
+      if (filter === 'all' && item.source === 'doc') return false;
       if (filter === 'favorites' && !item.isFavorite) return false;
       if (filter !== 'all' && filter !== 'favorites' && item.source !== filter) {
         return false;
@@ -67,6 +69,24 @@ export const HistoryView: React.FC = () => {
       );
     });
   }, [history, filter, query]);
+
+  const filterScopeItems = useMemo(() => {
+    return history.filter((item) => {
+      if (filter === 'all') return true;
+      if (filter === 'favorites') return item.isFavorite;
+      return item.source === filter;
+    });
+  }, [history, filter]);
+
+  const clearButtonLabel = useMemo(() => {
+    if (filter === 'all') return t.history.clearHistory;
+    const lbl =
+      filter === 'favorites'
+        ? t.history.filterFavorites
+        : sourceLabel(filter);
+    return language === 'ar' ? `مسح: ${lbl}` : `Clear: ${lbl}`;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filter, language, t]);
 
   const handleCopy = async (text: string) => {
     try {
@@ -99,11 +119,11 @@ export const HistoryView: React.FC = () => {
         <Button
           size="sm"
           variant="danger"
-          disabled={history.length === 0}
+          disabled={filterScopeItems.length === 0}
           onClick={() => setConfirmClearOpen(true)}
         >
           <Trash2 className="w-3.5 h-3.5" />
-          {t.history.clearHistory}
+          {clearButtonLabel}
         </Button>
       </div>
 
@@ -255,19 +275,26 @@ export const HistoryView: React.FC = () => {
             <Button
               variant="danger"
               onClick={() => {
-                clearHistory();
-                void clearHistoryBackend(false);
+                clearHistory(filter);
+                void clearHistoryBackend(false, filter);
                 setConfirmClearOpen(false);
-                pushToast(t.history.clearHistory, 'info');
+                pushToast(clearButtonLabel, 'info');
               }}
             >
-              {t.history.clearHistory}
+              {clearButtonLabel}
             </Button>
           </>
         }
       >
         <p className="text-xs text-[var(--muted-text,#52606D)]">
-          {history.length} {language === 'ar' ? 'عنصر سيتم حذفه.' : 'items will be removed.'}
+          {filterScopeItems.length}{' '}
+          {language === 'ar'
+            ? filter === 'all'
+              ? 'عنصر سيتم حذفه من السجل بالكامل.'
+              : 'عنصر سيتم حذفه من هذا الفلتر فقط.'
+            : filter === 'all'
+              ? 'items will be removed from all history.'
+              : 'items will be removed from this filter only.'}
         </p>
       </Modal>
     </div>

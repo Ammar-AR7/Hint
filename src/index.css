@@ -145,9 +145,18 @@ body {
   color: var(--text-primary);
   font-family: var(--font-body);
   font-weight: 400;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Keep UI navigation and button chrome unselectable for a native desktop feel */
+nav,
+button,
+[role='button'],
+.select-none {
   user-select: none;
   -webkit-user-select: none;
-  -webkit-tap-highlight-color: transparent;
 }
 
 /* Typography Hierarchy */

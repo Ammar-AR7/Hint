@@ -1144,6 +1144,9 @@ export interface PageLayoutBlock {
   text_hex: string;
   font_scale: number;
   is_heading: boolean;
+  is_bold?: boolean;
+  is_italic?: boolean;
+  has_bullets?: boolean;
 }
 
 export interface DocumentSegment {
@@ -1251,7 +1254,8 @@ export async function translateDocument(
 export async function exportDocument(
   fileName: string,
   options: DocumentExportFormat,
-  segments: DocumentSegment[] = []
+  segments: DocumentSegment[] = [],
+  fonts?: { arabicFont?: string; englishFont?: string; fontScalePct?: number }
 ): Promise<string | null> {
   const safeBase = fileName.replace(/\.[^.]+$/, '') || 'hint-document';
   const ext = options.format === 'pdf' ? 'html' : options.format;
@@ -1276,6 +1280,9 @@ export async function exportDocument(
         dest_path: chosen,
         mode: options.mode,
         format: ext,
+        font_family_ar: fonts?.arabicFont ?? null,
+        font_family_en: fonts?.englishFont ?? null,
+        font_scale_pct: fonts?.fontScalePct ?? null,
       });
     } catch (err) {
       console.warn('[Hint IPC] export_document error:', err);
@@ -1448,6 +1455,8 @@ export async function getAppStatus(): Promise<{
   code_aware_mode?: 'auto_pause' | 'code_keywords_only';
   smart_routing?: boolean;
   autostart_enabled?: boolean;
+  typing_accept_key?: string;
+  typing_nav_mode?: string;
 } | null> {
   if (isTauriRuntime()) {
     try {
@@ -1479,10 +1488,16 @@ export async function deleteHistoryItemBackend(id: number): Promise<void> {
   }
 }
 
-export async function clearHistoryBackend(keepFavorites = false): Promise<void> {
+export async function clearHistoryBackend(
+  keepFavorites = false,
+  sourceType?: string
+): Promise<void> {
   if (isTauriRuntime()) {
     try {
-      await invoke('clear_history', { keep_favorites: keepFavorites });
+      await invoke('clear_history', {
+        keep_favorites: keepFavorites,
+        source_type: sourceType ?? null,
+      });
     } catch {
       // ignore
     }

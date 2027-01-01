@@ -110,7 +110,7 @@ interface AppState {
   addHistoryItem: (item: HistoryItem) => void;
   toggleHistoryFavorite: (id: number) => void;
   deleteHistoryItem: (id: number) => void;
-  clearHistory: () => void;
+  clearHistory: (filter?: 'all' | 'favorites' | HistoryItem['source']) => void;
   setGlossary: (items: GlossaryEntry[]) => void;
   upsertGlossaryEntry: (entry: Omit<GlossaryEntry, 'id'> & { id?: number }) => void;
   deleteGlossaryEntry: (id: number) => void;
@@ -671,7 +671,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
   deleteHistoryItem: (id) =>
     set((s) => ({ history: s.history.filter((h) => h.id !== id) })),
-  clearHistory: () => set({ history: [] }),
+  clearHistory: (filter = 'all') =>
+    set((s) => {
+      if (filter === 'favorites') {
+        return { history: s.history.filter((h) => !h.isFavorite) };
+      }
+      if (filter === 'popup' || filter === 'pane' || filter === 'ocr' || filter === 'doc') {
+        return { history: s.history.filter((h) => h.source !== filter) };
+      }
+      return { history: [] };
+    }),
   setGlossary: (glossary) => set({ glossary }),
   upsertGlossaryEntry: (entry) =>
     set((s) => {

@@ -227,7 +227,7 @@ fn stress_document_export_xml_injection_safety() {
     ] {
         let out_path = dir.join(format!("out_{mode}.{fmt}"));
         let path_str = out_path.to_string_lossy().to_string();
-        documents::export_document(&segs, &path_str, mode, fmt)
+        documents::export_document(&segs, &path_str, mode, fmt, None, None, None)
             .unwrap_or_else(|e| panic!("export {mode}.{fmt} failed: {e}"));
         assert!(out_path.is_file());
 
@@ -247,7 +247,14 @@ fn stress_document_export_xml_injection_safety() {
             assert!(zip.by_name("word/styles.xml").is_ok());
         } else if fmt == "html" {
             let html = std::fs::read_to_string(&out_path).unwrap();
-            assert!(!html.contains("<script>"), "Unescaped <script> in HTML!");
+            assert!(
+                !html.contains("<script>alert"),
+                "Unescaped injected <script>alert in HTML!"
+            );
+            assert!(
+                html.contains("&lt;script&gt;alert"),
+                "Missing escaped script payload in HTML!"
+            );
         }
     }
 
@@ -421,14 +428,155 @@ fn test_corrupted_arabic_pdf_detection_and_visual_alternating_export() {
             text_hex: "#111827".into(),
             font_scale: 1.5,
             is_heading: true,
+            is_bold: true,
+            is_italic: false,
+            has_bullets: false,
         }],
     }];
-    documents::export_document(&segs, &out_html.to_string_lossy(), "bilingual", "html").unwrap();
+    documents::export_document(
+        &segs,
+        &out_html.to_string_lossy(),
+        "bilingual",
+        "html",
+        Some("Cairo"),
+        Some("Inter"),
+        Some(115.0),
+    )
+    .unwrap();
     let html = std::fs::read_to_string(&out_html).unwrap();
     assert!(html.contains("original-sheet"), "Missing original alternating page");
     assert!(html.contains("translated-sheet"), "Missing translated alternating page");
     assert!(html.contains("visual-page"), "Missing visual-page container");
     assert!(html.contains("tr-block"), "Missing overlaid tr-block");
+    assert!(html.contains("Cairo"), "Missing custom Arabic export font");
+    assert!(html.contains("1.15"), "Missing font scale setting");
     assert!(html.contains("الحوسبة المتوازية"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_resolve_layout_blocks_zero_overlaps_and_rtl_expansion() {
+    let blocks = vec![
+        documents::PageLayoutBlock {
+            id: 0,
+            x_pct: 6.0,
+            y_pct: 10.0,
+            w_pct: 40.0,
+            h_pct: 12.0,
+            original: "Heading line".into(),
+            translated: String::new(),
+            bg_hex: "#FFFFFF".into(),
+            text_hex: "#111827".into(),
+            font_scale: 1.3,
+            is_heading: true,
+            is_bold: true,
+            is_italic: false,
+            has_bullets: false,
+        },
+        documents::PageLayoutBlock {
+            id: 1,
+            x_pct: 6.0,
+            y_pct: 19.0, // slightly overlaps block 0 vertically
+            w_pct: 50.0,
+            h_pct: 10.0,
+            original: "Body paragraph text here".into(),
+            translated: String::new(),
+            bg_hex: "#FFFFFF".into(),
+            text_hex: "#111827".into(),
+            font_scale: 1.0,
+            is_heading: false,
+            is_bold: false,
+            is_italic: false,
+            has_bullets: false,
+        },
+        documents::PageLayoutBlock {
+            id: 2,
+            x_pct: 10.0,
+            y_pct: 11.0, // contained inside block 0 -> should merge
+            w_pct: 10.0,
+            h_pct: 4.0,
+            original: "tiny".into(),
+            translated: String::new(),
+            bg_hex: "#FFFFFF".into(),
+            text_hex: "#111827".into(),
+            font_scale: 1.0,
+            is_heading: false,
+            is_bold: false,
+            is_italic: false,
+            has_bullets: false,
+        },
+    ];
+    let resolved = documents::resolve_layout_blocks(blocks);
+    assert_eq!(resolved.len(), 2, "Contained box should merge cleanly");
+    assert!(
+        resolved[0].x_pct + resolved[0].w_pct >= 81.9,
+        "Expected light single-column block to expand to right margin, got {}",
+        resolved[0].x_pct + resolved[0].w_pct
+    );
+    // Strict zero-overlap check
+    assert!(
+        resolved[0].y_pct + resolved[0].h_pct <= resolved[1].y_pct + 0.01,
+        "Overlapping blocks detected: b0 bottom={} > b1 top={}",
+        resolved[0].y_pct + resolved[0].h_pct,
+        resolved[1].y_pct
+    );
+}
+
+#[test]
+fn test_custom_typing_suggestion_shortcuts() {
+    use crate::typing::hook::{
+        matches_accept_key, matches_nav_key, matches_quick_num_key, parse_accept_mode,
+        parse_nav_mode,
+    };
+    let enter_m = parse_accept_mode("Enter");
+    assert!(matches_accept_key(enter_m, 0x0D, false, false, false, false));
+    assert!(!matches_accept_key(enter_m, 0x09, false, false, false, false));
+
+    let ctrl_sp = parse_accept_mode("Ctrl+Space");
+    assert!(matches_accept_key(ctrl_sp, 0x20, true, false, false, false));
+    assert!(!matches_accept_key(ctrl_sp, 0x20, false, false, false, false));
+
+    let ctrl_arr = parse_nav_mode("Ctrl+Arrows");
+    assert_eq!(matches_nav_key(ctrl_arr, 0x27, true, false, false, false, false), Some(1));
+    assert_eq!(matches_nav_key(ctrl_arr, 0x27, true, false, false, false, true), Some(-1));
+    assert_eq!(matches_quick_num_key(ctrl_arr, 0x32, true, false, false, false), Some(1));
+    assert_eq!(matches_quick_num_key(ctrl_arr, 0x32, false, true, false, false), None);
+
+    let up_dn = parse_nav_mode("UpDown");
+    assert_eq!(matches_nav_key(up_dn, 0x28, false, false, false, false, false), Some(1));
+    assert_eq!(matches_nav_key(up_dn, 0x26, false, false, false, false, false), Some(-1));
+}
+
+#[test]
+fn test_doc_history_not_saved_and_per_filter_clear() {
+    let db = Database::open_in_memory().unwrap();
+    let req_doc = translator::TranslateRequest {
+        text: "API".into(),
+        source_lang: Some("auto".into()),
+        target_lang: Some("ar".into()),
+        source_type: Some("doc".into()),
+        tier_override: None,
+        use_code_shield: Some(true),
+    };
+    let _ = translator::translate_text(&db, &req_doc).unwrap();
+    let doc_rows = db.list_history(None, false, Some("doc"), 50).unwrap();
+    assert!(doc_rows.is_empty(), "doc translations must not be saved to history");
+
+    // Seed mixed rows and test per-filter clear
+    let _ = db.insert_history("popup src", "popup tr", "en", "ar", "popup").unwrap();
+    let pane_row = db.insert_history("pane src", "pane tr", "en", "ar", "pane").unwrap();
+    let _ = db.toggle_favorite(pane_row.id).unwrap();
+    let _ = db.insert_history("ocr src", "ocr tr", "en", "ar", "ocr").unwrap();
+
+    db.clear_history(false, Some("popup")).unwrap();
+    assert!(db.list_history(None, false, Some("popup"), 50).unwrap().is_empty());
+    assert_eq!(db.list_history(None, false, Some("pane"), 50).unwrap().len(), 1);
+    assert_eq!(db.list_history(None, false, Some("ocr"), 50).unwrap().len(), 1);
+
+    db.clear_history(false, Some("favorites")).unwrap();
+    assert!(db.list_history(None, true, None, 50).unwrap().is_empty());
+    assert_eq!(db.list_history(None, false, Some("ocr"), 50).unwrap().len(), 1);
+
+    db.clear_history(false, Some("all")).unwrap();
+    assert!(db.list_history(None, false, None, 50).unwrap().is_empty());
 }

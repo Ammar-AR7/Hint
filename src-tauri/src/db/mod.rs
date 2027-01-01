@@ -374,14 +374,38 @@ impl Database {
         })
     }
 
-    pub fn clear_history(&self, keep_favorites: bool) -> Result<(), String> {
+    pub fn clear_history(&self, keep_favorites: bool, source_type: Option<&str>) -> Result<(), String> {
         self.with_conn(|conn| {
-            if keep_favorites {
-                conn.execute("DELETE FROM translation_history WHERE is_favorite = 0", [])
-                    .map_err(|e| e.to_string())?;
-            } else {
-                conn.execute("DELETE FROM translation_history", [])
-                    .map_err(|e| e.to_string())?;
+            match source_type.unwrap_or("all") {
+                "favorites" => {
+                    conn.execute("DELETE FROM translation_history WHERE is_favorite = 1", [])
+                        .map_err(|e| e.to_string())?;
+                }
+                "popup" | "pane" | "ocr" | "doc" => {
+                    let st = source_type.unwrap_or("");
+                    if keep_favorites {
+                        conn.execute(
+                            "DELETE FROM translation_history WHERE source_type = ?1 AND is_favorite = 0",
+                            params![st],
+                        )
+                        .map_err(|e| e.to_string())?;
+                    } else {
+                        conn.execute(
+                            "DELETE FROM translation_history WHERE source_type = ?1",
+                            params![st],
+                        )
+                        .map_err(|e| e.to_string())?;
+                    }
+                }
+                _ => {
+                    if keep_favorites {
+                        conn.execute("DELETE FROM translation_history WHERE is_favorite = 0", [])
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        conn.execute("DELETE FROM translation_history", [])
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
             }
             Ok(())
         })

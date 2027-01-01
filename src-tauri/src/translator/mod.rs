@@ -220,7 +220,9 @@ pub fn translate_text(db: &Database, req: &TranslateRequest) -> Result<Translate
                     } else {
                         entry.ar_translation.clone()
                     };
-                    let _ = db.insert_history(raw_text, &translated, &source_lang, &target_lang, source_type);
+                    if source_type != "doc" {
+                        let _ = db.insert_history(raw_text, &translated, &source_lang, &target_lang, source_type);
+                    }
                     return Ok(TranslateResponse {
                         translated_text: translated,
                         source_lang,
@@ -239,7 +241,9 @@ pub fn translate_text(db: &Database, req: &TranslateRequest) -> Result<Translate
                 if let Some(acr) = acr_group.entries.first() {
                     if acr.acronym.eq_ignore_ascii_case(raw_text) {
                         let translated = format!("{} — {}", acr.full_form, acr.ar_meaning);
-                        let _ = db.insert_history(raw_text, &translated, &source_lang, &target_lang, source_type);
+                        if source_type != "doc" {
+                            let _ = db.insert_history(raw_text, &translated, &source_lang, &target_lang, source_type);
+                        }
                         return Ok(TranslateResponse {
                             translated_text: translated,
                             source_lang,
@@ -270,7 +274,9 @@ pub fn translate_text(db: &Database, req: &TranslateRequest) -> Result<Translate
         match llama_engine::translate(&glossary_applied, &source_lang, &target_lang) {
             Ok(raw_translated) => {
                 let final_text = restore_shielded(&raw_translated, &tokens);
-                let _ = db.insert_history(raw_text, &final_text, &source_lang, &target_lang, source_type);
+                if source_type != "doc" {
+                    let _ = db.insert_history(raw_text, &final_text, &source_lang, &target_lang, source_type);
+                }
                 let notice = if tier_used != "pro" && tier_used != "none" {
                     Some(format!(
                         "تمت الترجمة محلياً باستخدام المحرك الجاهز Pro (HY-MT1.5-1.8B عبر llama.cpp Vulkan)."

@@ -37,6 +37,12 @@ pub struct PageLayoutBlock {
     pub text_hex: String,
     pub font_scale: f32,
     pub is_heading: bool,
+    #[serde(default)]
+    pub is_bold: bool,
+    #[serde(default)]
+    pub is_italic: bool,
+    #[serde(default)]
+    pub has_bullets: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -571,6 +577,224 @@ fn sample_border_bg_color(
     (bg_hex, text_hex.into())
 }
 
+fn hex_luminance(hex: &str) -> f32 {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() != 6 {
+        return 255.0;
+    }
+    let r = u8::from_str_radix(&clean[0..2], 16).unwrap_or(255) as f32;
+    let g = u8::from_str_radix(&clean[2..4], 16).unwrap_or(255) as f32;
+    let b = u8::from_str_radix(&clean[4..6], 16).unwrap_or(255) as f32;
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Resolves OCR layout block overlaps and neatly aligns single-column light-background
+/// blocks to a consistent right margin for Arabic RTL slides while leaving colored
+/// diagram boxes untouched.
+pub fn resolve_layout_blocks(mut blocks: Vec<PageLayoutBlock>) -> Vec<PageLayoutBlock> {
+    if blocks.is_empty() {
+        return blocks;
+    }
+
+    // 1. Merge boxes that are >= 60% contained inside another box with similar luminance
+    let mut removed = vec![false; blocks.len()];
+    for i in 0..blocks.len() {
+        if removed[i] {
+            continue;
+        }
+        let area_i = (blocks[i].w_pct * blocks[i].h_pct).max(0.01);
+        for j in 0..blocks.len() {
+            if i == j || removed[j] {
+                continue;
+            }
+            let area_j = (blocks[j].w_pct * blocks[j].h_pct).max(0.01);
+            // Only merge smaller j into larger i
+            if area_j > area_i {
+                continue;
+            }
+            let lum_i = hex_luminance(&blocks[i].bg_hex);
+            let lum_j = hex_luminance(&blocks[j].bg_hex);
+            if (lum_i >= 210.0) != (lum_j >= 210.0) {
+                continue;
+            }
+            let ix0 = blocks[i].x_pct.max(blocks[j].x_pct);
+            let iy0 = blocks[i].y_pct.max(blocks[j].y_pct);
+            let ix1 = (blocks[i].x_pct + blocks[i].w_pct).min(blocks[j].x_pct + blocks[j].w_pct);
+            let iy1 = (blocks[i].y_pct + blocks[i].h_pct).min(blocks[j].y_pct + blocks[j].h_pct);
+            let inter_area = (ix1 - ix0).max(0.0) * (iy1 - iy0).max(0.0);
+            if inter_area / area_j >= 0.60 {
+                let frag = blocks[j].original.trim().to_string();
+                if !frag.is_empty() && !blocks[i].original.contains(&frag) {
+                    if blocks[j].y_pct + 0.2 < blocks[i].y_pct {
+                        blocks[i].original = format!("{frag} {}", blocks[i].original.trim());
+                    } else {
+                        blocks[i].original = format!("{} {frag}", blocks[i].original.trim());
+                    }
+                }
+                blocks[i].x_pct = blocks[i].x_pct.min(blocks[j].x_pct);
+                blocks[i].y_pct = blocks[i].y_pct.min(blocks[j].y_pct);
+                let new_r = (blocks[i].x_pct + blocks[i].w_pct).max(blocks[j].x_pct + blocks[j].w_pct);
+                let new_b = (blocks[i].y_pct + blocks[i].h_pct).max(blocks[j].y_pct + blocks[j].h_pct);
+                blocks[i].w_pct = new_r - blocks[i].x_pct;
+                blocks[i].h_pct = new_b - blocks[i].y_pct;
+                removed[j] = true;
+            }
+        }
+    }
+    let mut blocks: Vec<PageLayoutBlock> = blocks
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, b)| if removed[idx] { None } else { Some(b) })
+        .collect();
+
+    // 2. Single-column right-margin expansion for clean Arabic RTL alignment
+    let max_wide_right = blocks
+        .iter()
+        .filter(|b| hex_luminance(&b.bg_hex) >= 235.0 && b.w_pct > 25.0)
+        .map(|b| b.x_pct + b.w_pct)
+        .fold(0.0_f32, f32::max);
+    let page_content_right = max_wide_right.clamp(82.0, 90.0);
+
+    let snapshot: Vec<(f32, f32, f32, f32)> = blocks
+        .iter()
+        .map(|b| (b.x_pct, b.y_pct, b.x_pct + b.w_pct, b.y_pct + b.h_pct))
+        .collect();
+
+    for i in 0..blocks.len() {
+        let is_light = hex_luminance(&blocks[i].bg_hex) >= 235.0;
+        let char_count = blocks[i].original.trim().chars().count();
+        if !is_light || char_count < 4 {
+            continue;
+        }
+        let (x0, y0, x1, y1) = snapshot[i];
+        let has_neighbor_right = snapshot.iter().enumerate().any(|(j, &(ox0, oy0, _, oy1))| {
+            j != i && oy0 <= y1 + 0.5 && oy1 >= y0 - 0.5 && ox0 >= x1 - 2.0
+        });
+        if !has_neighbor_right && x1 < page_content_right {
+            blocks[i].w_pct = (page_content_right - x0).max(blocks[i].w_pct);
+        }
+    }
+
+    // 3. Sort top-to-bottom, left-to-right and clamp any remaining overlaps strictly to zero
+    blocks.sort_by(|a, b| a.y_pct.total_cmp(&b.y_pct).then_with(|| a.x_pct.total_cmp(&b.x_pct)));
+    let len = blocks.len();
+    for i in 0..len {
+        for j in (i + 1)..len {
+            let a_l = blocks[i].x_pct;
+            let a_r = a_l + blocks[i].w_pct;
+            let a_t = blocks[i].y_pct;
+            let a_b = a_t + blocks[i].h_pct;
+            let b_l = blocks[j].x_pct;
+            let b_r = b_l + blocks[j].w_pct;
+            let b_t = blocks[j].y_pct;
+            let b_b = b_t + blocks[j].h_pct;
+
+            let horiz_overlap = a_l < b_r - 0.05 && a_r > b_l + 0.05;
+            let vert_overlap = a_b > b_t + 0.02 && a_t < b_b - 0.02;
+            if horiz_overlap && vert_overlap {
+                if b_t > a_t + 0.5 {
+                    blocks[i].h_pct = (b_t - a_t - 0.18).max(1.0);
+                } else {
+                    // Side-by-side blocks that slightly touch vertically
+                    let new_w = (b_l - a_l - 0.18).max(1.0);
+                    if new_w < blocks[i].w_pct {
+                        blocks[i].w_pct = new_w;
+                    }
+                }
+            }
+        }
+    }
+
+    for (idx, b) in blocks.iter_mut().enumerate() {
+        b.id = idx;
+    }
+    blocks
+}
+
+pub fn compute_fitted_font_cqw(
+    w_pct: f32,
+    h_pct: f32,
+    text_len: usize,
+    aspect_h_over_w: f32,
+    font_scale: f32,
+) -> f32 {
+    let chars = text_len.max(4) as f32;
+    let effective_area = (w_pct.max(2.0) * h_pct.max(1.2) * aspect_h_over_w.max(0.3)).max(2.0);
+    let area_est = (effective_area / (chars * 0.92)).sqrt();
+    let max_cap = (font_scale * 1.32).clamp(0.9, 2.15);
+    area_est.clamp(0.76, max_cap)
+}
+
+fn sanitize_css_font(raw: &str, fallback: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        .collect();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn estimate_ink_density(
+    pixels: &[u8],
+    img_w: u32,
+    img_h: u32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    bg_hex: &str,
+) -> f32 {
+    if pixels.len() < (img_w as usize) * (img_h as usize) * 4 {
+        return 0.0;
+    }
+    let clean = bg_hex.trim().trim_start_matches('#');
+    if clean.len() != 6 {
+        return 0.0;
+    }
+    let br = u8::from_str_radix(&clean[0..2], 16).unwrap_or(255) as i32;
+    let bg = u8::from_str_radix(&clean[2..4], 16).unwrap_or(255) as i32;
+    let bb = u8::from_str_radix(&clean[4..6], 16).unwrap_or(255) as i32;
+
+    let cx0 = x0.clamp(0, img_w as i32 - 1);
+    let cy0 = y0.clamp(0, img_h as i32 - 1);
+    let cx1 = x1.clamp(cx0, img_w as i32 - 1);
+    let cy1 = y1.clamp(cy0, img_h as i32 - 1);
+
+    let step_x = ((cx1 - cx0) / 36).max(1);
+    let step_y = ((cy1 - cy0) / 14).max(1);
+    let mut total = 0u32;
+    let mut ink = 0u32;
+    let mut y = cy0;
+    while y <= cy1 {
+        let mut x = cx0;
+        while x <= cx1 {
+            let idx = ((y as usize) * (img_w as usize) + (x as usize)) * 4;
+            if idx + 3 < pixels.len() {
+                let pb = pixels[idx] as i32;
+                let pg = pixels[idx + 1] as i32;
+                let pr = pixels[idx + 2] as i32;
+                let diff = (pr - br).abs() + (pg - bg).abs() + (pb - bb).abs();
+                if diff > 95 {
+                    ink += 1;
+                }
+                total += 1;
+            }
+            x += step_x;
+        }
+        y += step_y;
+    }
+    if total == 0 {
+        0.0
+    } else {
+        (ink as f32) / (total as f32)
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn group_ocr_lines_into_blocks(
     mut lines: Vec<RawOcrLine>,
@@ -596,12 +820,13 @@ fn group_ocr_lines_into_blocks(
         bottom: f32,
         line_h_sum: f32,
         line_count: usize,
-        lines: Vec<String>,
+        lines: Vec<(String, f32)>, // (text, line_width)
     }
 
     let mut groups: Vec<AccBlock> = Vec::new();
     for line in lines {
         let lh = (line.bottom - line.y).max(6.0);
+        let lw = (line.right - line.x).max(1.0);
         let new_bullet = is_bullet_or_numbered_start(&line.text);
         let mut merged = false;
 
@@ -613,7 +838,7 @@ fn group_ocr_lines_into_blocks(
                 let overlap_l = line.x.max(g.x);
                 let overlap_r = line.right.min(g.right);
                 let overlap = (overlap_r - overlap_l).max(0.0);
-                let min_w = (line.right - line.x).min(g.right - g.x).max(1.0);
+                let min_w = lw.min(g.right - g.x).max(1.0);
                 let close_margin =
                     (line.x - g.x).abs() <= wf * 0.08 || (line.right - g.right).abs() <= wf * 0.08;
                 let close_v = v_gap >= -g_avg_h * 0.35 && v_gap <= g_avg_h * 1.15;
@@ -626,7 +851,7 @@ fn group_ocr_lines_into_blocks(
                     g.bottom = g.bottom.max(line.bottom);
                     g.line_h_sum += lh;
                     g.line_count += 1;
-                    g.lines.push(line.text.clone());
+                    g.lines.push((line.text.clone(), lw));
                     merged = true;
                     break;
                 }
@@ -641,12 +866,12 @@ fn group_ocr_lines_into_blocks(
                 bottom: line.bottom,
                 line_h_sum: lh,
                 line_count: 1,
-                lines: vec![line.text],
+                lines: vec![(line.text, lw)],
             });
         }
     }
 
-    groups
+    let mut temp_blocks: Vec<(PageLayoutBlock, f32)> = groups
         .into_iter()
         .enumerate()
         .map(|(idx, g)| {
@@ -665,24 +890,78 @@ fn group_ocr_lines_into_blocks(
                 (bx1 + 3.0) as i32,
                 (by1 + 3.0) as i32,
             );
+            let density = estimate_ink_density(
+                bgra_pixels,
+                img_w,
+                img_h,
+                bx0 as i32,
+                by0 as i32,
+                bx1 as i32,
+                by1 as i32,
+                &bg_hex,
+            );
+            let block_w = (g.right - g.x).max(1.0);
+            let mut joined = String::new();
+            let mut has_bullets = false;
+            for (li, (txt, lw)) in g.lines.iter().enumerate() {
+                if is_bullet_or_numbered_start(txt) {
+                    has_bullets = true;
+                }
+                if li > 0 {
+                    let prev_w = g.lines[li - 1].1;
+                    let keep_newline = is_bullet_or_numbered_start(txt) || prev_w < block_w * 0.72;
+                    joined.push(if keep_newline { '\n' } else { ' ' });
+                }
+                joined.push_str(txt.trim());
+                let _ = lw;
+            }
             let avg_lh = g.line_h_sum / (g.line_count as f32);
             let font_scale = (avg_lh / median_h).clamp(0.75, 2.2);
             let is_heading = avg_lh >= median_h * 1.25 && g.line_count <= 2;
-            PageLayoutBlock {
-                id: idx,
-                x_pct: (bx0 / wf) * 100.0,
-                y_pct: (by0 / hf) * 100.0,
-                w_pct: ((bx1 - bx0) / wf) * 100.0,
-                h_pct: ((by1 - by0) / hf) * 100.0,
-                original: g.lines.join(" "),
-                translated: String::new(),
-                bg_hex,
-                text_hex,
-                font_scale,
-                is_heading,
-            }
+            (
+                PageLayoutBlock {
+                    id: idx,
+                    x_pct: (bx0 / wf) * 100.0,
+                    y_pct: (by0 / hf) * 100.0,
+                    w_pct: ((bx1 - bx0) / wf) * 100.0,
+                    h_pct: ((by1 - by0) / hf) * 100.0,
+                    original: joined,
+                    translated: String::new(),
+                    bg_hex,
+                    text_hex,
+                    font_scale,
+                    is_heading,
+                    is_bold: is_heading,
+                    is_italic: false,
+                    has_bullets,
+                },
+                density,
+            )
         })
-        .collect()
+        .collect();
+
+    let mut densities: Vec<f32> = temp_blocks
+        .iter()
+        .map(|(_, d)| *d)
+        .filter(|d| *d > 0.02)
+        .collect();
+    densities.sort_by(|a, b| a.total_cmp(b));
+    let median_density = if densities.is_empty() {
+        0.12
+    } else {
+        densities[densities.len() / 2]
+    };
+
+    let raw_blocks: Vec<PageLayoutBlock> = temp_blocks
+        .drain(..)
+        .map(|(mut b, d)| {
+            if b.is_heading || (d >= median_density * 1.32 && d >= 0.14) {
+                b.is_bold = true;
+            }
+            b
+        })
+        .collect();
+    resolve_layout_blocks(raw_blocks)
 }
 
 /// Renders a single PDF page natively via `Windows.Data.Pdf` and extracts text
@@ -801,10 +1080,11 @@ pub fn translate_document_page(
     let src_lang = translator::detect_language(&combined_orig);
     let target_lang = pick_opposite_target(src_lang, requested_target);
 
-    // Pre-fill non-translatable blocks (pure numbers/dates/symbols) verbatim in 0ms
+    // Pre-fill non-translatable blocks (pure numbers/dates/symbols) and tiny 1-char diagram labels verbatim
     let mut pending_indices = Vec::new();
     for (i, b) in segment.layout_blocks.iter_mut().enumerate() {
-        if !has_translatable_chars(&b.original) {
+        let orig_t = b.original.trim();
+        if !has_translatable_chars(orig_t) || orig_t.chars().count() <= 1 {
             b.translated = b.original.clone();
         } else {
             pending_indices.push(i);
@@ -812,9 +1092,21 @@ pub fn translate_document_page(
     }
 
     if llama_engine::is_available() && !pending_indices.is_empty() {
-        // Batch blocks into <= 900 char chunks using explicit [[B{id}]] markers
+        // Smaller batches (max 5 blocks & <= 650 chars) prevent marker confusion in 1.8B model
         let mut batch: Vec<(usize, usize)> = Vec::new(); // (vec_idx, block_id)
         let mut batch_len = 0usize;
+
+        let strip_stray_markers = |s: &str| -> String {
+            let mut clean = s.to_string();
+            while let Some(pos) = clean.find("[[B") {
+                if let Some(end) = clean[pos..].find("]]") {
+                    clean.replace_range(pos..pos + end + 2, "");
+                } else {
+                    break;
+                }
+            }
+            clean.trim().to_string()
+        };
 
         let flush_batch = |batch: &mut Vec<(usize, usize)>,
                            blocks: &mut [PageLayoutBlock],
@@ -832,8 +1124,16 @@ pub fn translate_document_page(
             {
                 let parsed = parse_marked_blocks(&raw, &ids);
                 for &(vi, bid) in batch.iter() {
-                    if let Some(tr) = parsed.get(&bid) {
-                        blocks[vi].translated = tr.clone();
+                    if let Some(tr_raw) = parsed.get(&bid) {
+                        let tr = strip_stray_markers(tr_raw);
+                        let orig_len = blocks[vi].original.trim().chars().count();
+                        let tr_len = tr.chars().count();
+                        // Sanity guard: reject hallucinated neighbor merges or severely truncated outputs
+                        let too_long = tr_len > orig_len.saturating_mul(2).saturating_add(45);
+                        let too_short = orig_len >= 18 && tr_len.saturating_mul(4) < orig_len;
+                        if !tr.is_empty() && !too_long && !too_short {
+                            blocks[vi].translated = tr;
+                        }
                     }
                 }
             }
@@ -842,7 +1142,7 @@ pub fn translate_document_page(
 
         for idx in pending_indices.iter().copied() {
             let b_len = segment.layout_blocks[idx].original.chars().count() + 12;
-            if !batch.is_empty() && batch_len + b_len > 900 {
+            if !batch.is_empty() && (batch.len() >= 5 || batch_len + b_len > 650) {
                 flush_batch(&mut batch, &mut segment.layout_blocks, src_lang, &target_lang);
                 batch_len = 0;
             }
@@ -870,6 +1170,27 @@ pub fn translate_document_page(
                 segment.layout_blocks[idx].translated = resp.translated_text;
             } else {
                 segment.layout_blocks[idx].translated = orig;
+            }
+        }
+    }
+
+    // Preserve leading bullet character when OCR detected a bulleted block
+    for b in segment.layout_blocks.iter_mut() {
+        if b.has_bullets && !b.translated.trim().is_empty() {
+            let t = b.translated.trim_start();
+            let already_bulleted = t.starts_with('•')
+                || t.starts_with('▪')
+                || t.starts_with('■')
+                || t.starts_with('□')
+                || t.starts_with('◦')
+                || t.starts_with("- ")
+                || t.starts_with("* ")
+                || t.chars()
+                    .next()
+                    .map(|c| c.is_ascii_digit())
+                    .unwrap_or(false);
+            if !already_bulleted {
+                b.translated = format!("• {t}");
             }
         }
     }
@@ -922,7 +1243,14 @@ pub fn export_document(
     dest_path: &str,
     mode: &str,   // "bilingual" | "translated_only"
     format: &str, // "md" | "txt" | "docx" | "html"
+    font_family_ar: Option<&str>,
+    font_family_en: Option<&str>,
+    font_scale_pct: Option<f32>,
 ) -> Result<String, String> {
+    let font_ar = sanitize_css_font(font_family_ar.unwrap_or("Noto Sans Arabic"), "Noto Sans Arabic");
+    let font_en = sanitize_css_font(font_family_en.unwrap_or("IBM Plex Sans Arabic"), "IBM Plex Sans Arabic");
+    let scale_pct = font_scale_pct.unwrap_or(100.0).clamp(75.0, 130.0);
+    let doc_scale = scale_pct / 100.0;
     let bilingual = mode == "bilingual";
     match format.to_ascii_lowercase().as_str() {
         "txt" => {
@@ -957,9 +1285,11 @@ pub fn export_document(
                     .as_ref()
                     .map(|s| !s.is_empty())
                     .unwrap_or(false);
-                let aspect = match (seg.page_width, seg.page_height) {
-                    (Some(w), Some(h)) if w > 0.0 && h > 0.0 => format!("{w:.1} / {h:.1}"),
-                    _ => "16 / 9".to_string(),
+                let (aspect, aspect_ratio_f) = match (seg.page_width, seg.page_height) {
+                    (Some(w), Some(h)) if w > 0.0 && h > 0.0 => {
+                        (format!("{w:.1} / {h:.1}"), h / w)
+                    }
+                    _ => ("16 / 9".to_string(), 9.0 / 16.0),
                 };
 
                 // 1) Original Full Page
@@ -1001,10 +1331,17 @@ pub fn export_document(
                             &b.translated
                         };
                         let b_dir = dir_for_text(txt);
-                        let fw = if b.is_heading { "700" } else { "400" };
-                        let fs_cqw = (b.font_scale * 1.35).clamp(0.95, 2.8);
+                        let fw = if b.is_bold || b.is_heading { "700" } else { "400" };
+                        let fst = if b.is_italic { "italic" } else { "normal" };
+                        let fs_cqw = compute_fitted_font_cqw(
+                            b.w_pct,
+                            b.h_pct,
+                            txt.chars().count(),
+                            aspect_ratio_f,
+                            b.font_scale,
+                        );
                         overlays.push_str(&format!(
-                            r#"<div class="tr-block" dir="{b_dir}" style="left:{x:.2}%;top:{y:.2}%;width:{w:.2}%;height:{h:.2}%;background:{bg};color:{fg};font-weight:{fw};font-size:{fs_cqw:.2}cqw;">{content}</div>"#,
+                            r#"<div class="tr-block" dir="{b_dir}" data-base-cqw="{fs_cqw:.2}" style="left:{x:.2}%;top:{y:.2}%;width:{w:.2}%;height:{h:.2}%;background:{bg};color:{fg};font-weight:{fw};font-style:{fst};font-size:{fs_cqw:.2}cqw;">{content}</div>"#,
                             x = b.x_pct,
                             y = b.y_pct,
                             w = b.w_pct,
@@ -1033,6 +1370,30 @@ pub fn export_document(
                 ));
             }
 
+            let builtin_fonts = [
+                "Noto Sans Arabic",
+                "IBM Plex Sans Arabic",
+                "Cairo",
+                "Tajawal",
+                "Amiri",
+                "Segoe UI",
+                "Tahoma",
+                "Inter",
+            ];
+            let mut font_options = String::new();
+            if !builtin_fonts.iter().any(|f| f.eq_ignore_ascii_case(&font_ar)) {
+                font_options.push_str(&format!(
+                    r#"<option value="{f}" selected>{f}</option>"#,
+                    f = escape_xml(&font_ar)
+                ));
+            }
+            for f in builtin_fonts {
+                let sel = if f.eq_ignore_ascii_case(&font_ar) { " selected" } else { "" };
+                font_options.push_str(&format!(r#"<option value="{f}"{sel}>{f}</option>"#));
+            }
+            let esc_ar = escape_xml(&font_ar);
+            let esc_en = escape_xml(&font_en);
+
             let html = format!(
                 r#"<!DOCTYPE html>
 <html lang="ar">
@@ -1040,19 +1401,37 @@ pub fn export_document(
 <meta charset="UTF-8"/>
 <title>Hint Translated Document</title>
 <style>
+  :root {{
+    --doc-font-ar: '{esc_ar}', 'Noto Sans Arabic', 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, sans-serif;
+    --doc-font-en: '{esc_en}', 'IBM Plex Sans Arabic', 'Segoe UI', system-ui, sans-serif;
+    --doc-scale: {doc_scale:.2};
+  }}
   @page {{ size: A4; margin: 10mm; }}
   * {{ box-sizing: border-box; }}
   body {{
-    font-family: 'Segoe UI', 'Noto Sans Arabic', 'IBM Plex Sans Arabic', Tahoma, sans-serif;
+    font-family: var(--doc-font-ar);
     margin: 0; padding: 24px; color: #1F2933; background: #F6F4EF; line-height: 1.65;
   }}
   header {{
     max-width: 1080px; margin: 0 auto 20px; padding: 14px 20px;
     background: #FFFFFF; border: 1px solid #E5E0D5; border-radius: 12px;
-    display: flex; align-items: center; justify-content: space-between;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
   }}
   header h1 {{ font-size: 18px; margin: 0; color: #2B4C6F; }}
-  header span {{ font-size: 12px; color: #3B8070; font-weight: 600; }}
+  .export-toolbar {{
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; color: #52606D;
+  }}
+  .export-toolbar label {{ display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }}
+  .export-toolbar select {{
+    height: 30px; padding: 0 8px; border-radius: 8px; border: 1px solid #E5E0D5;
+    background: #FAF8F4; color: #1F2933; font-family: inherit; font-size: 12px;
+  }}
+  .export-toolbar input[type="range"] {{ width: 96px; accent-color: #2B4C6F; }}
+  .export-toolbar button {{
+    height: 30px; padding: 0 12px; border-radius: 8px; border: 0;
+    background: #2B4C6F; color: #FFFFFF; font-family: inherit; font-size: 12px; font-weight: 700; cursor: pointer;
+  }}
+  .export-toolbar button:hover {{ background: #223E5C; }}
   .page-sheet {{
     max-width: 1080px; margin: 0 auto 22px; padding: 18px;
     background: #FFFFFF; border: 1px solid #E5E0D5; border-radius: 14px;
@@ -1073,18 +1452,30 @@ pub fn export_document(
   }}
   .page-bg {{ display: block; width: 100%; height: 100%; object-fit: contain; }}
   .tr-block {{
-    position: absolute; overflow: hidden; line-height: 1.28;
-    padding: 2px 4px; border-radius: 3px; word-break: break-word;
-    display: flex; align-items: flex-start;
+    position: absolute; overflow: hidden; line-height: 1.24; white-space: pre-line;
+    padding: 1px 4px; border-radius: 2px; word-break: break-word; overflow-wrap: anywhere;
+    unicode-bidi: plaintext; display: flex; flex-direction: column; justify-content: flex-start;
   }}
-  .text-page {{ padding: 12px 16px; font-size: 15px; line-height: 1.75; }}
+  .tr-block[dir="rtl"] {{
+    font-family: var(--doc-font-ar);
+    text-align: right;
+    align-items: stretch;
+  }}
+  .tr-block[dir="ltr"] {{
+    font-family: var(--doc-font-en);
+    text-align: left;
+    align-items: stretch;
+  }}
+  .text-page {{ padding: 12px 16px; font-size: calc(15px * var(--doc-scale)); line-height: 1.75; }}
+  .text-page[dir="rtl"] {{ font-family: var(--doc-font-ar); text-align: right; }}
+  .text-page[dir="ltr"] {{ font-family: var(--doc-font-en); text-align: left; }}
   .text-page p {{ margin: 0 0 10px; }}
   h3.doc-h {{ margin: 10px 0 8px; font-size: 17px; color: #2B4C6F; }}
   pre {{ background: #1F2630; color: #ECE8E1; padding: 12px; border-radius: 8px; overflow-x: auto; direction: ltr; }}
   code {{ font-family: 'JetBrains Mono', Consolas, monospace; font-size: 0.9em; }}
   @media print {{
     body {{ background: #FFFFFF; padding: 0; }}
-    header {{ display: none; }}
+    header, .export-toolbar {{ display: none !important; }}
     .page-sheet {{ box-shadow: none; border: none; padding: 0; margin: 0; }}
   }}
 </style>
@@ -1092,9 +1483,62 @@ pub fn export_document(
 <body>
 <header>
   <h1>Hint — مستند مترجم بنفس تنسيق المصدر</h1>
-  <span>Offline Visual Translation • Print to PDF</span>
+  <div class="export-toolbar" dir="rtl">
+    <label>الخط:
+      <select id="hint-font-select">{font_options}</select>
+    </label>
+    <label>الحجم:
+      <input id="hint-scale-range" type="range" min="0.75" max="1.30" step="0.05" value="{doc_scale:.2}"/>
+      <span id="hint-scale-label">{scale_pct:.0}%</span>
+    </label>
+    <button type="button" onclick="window.print()">طباعة / PDF</button>
+  </div>
 </header>
 {body}
+<script>
+(function () {{
+  function fitAllBlocks() {{
+    var scale = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--doc-scale')) || 1;
+    var pages = document.querySelectorAll('.visual-page');
+    pages.forEach(function (page) {{
+      var pw = page.clientWidth || 960;
+      var blocks = page.querySelectorAll('.tr-block');
+      blocks.forEach(function (el) {{
+        var baseCqw = parseFloat(el.getAttribute('data-base-cqw')) || 1.2;
+        var px = Math.max(7.5, (baseCqw * pw / 100) * scale);
+        el.style.fontSize = px.toFixed(2) + 'px';
+        var guard = 0;
+        while (guard < 40 && px > 7 && (el.scrollHeight > el.clientHeight + 1.5 || el.scrollWidth > el.clientWidth + 1.5)) {{
+          px -= 0.5;
+          el.style.fontSize = px.toFixed(2) + 'px';
+          guard += 1;
+        }}
+      }});
+    }});
+  }}
+  var sel = document.getElementById('hint-font-select');
+  if (sel) {{
+    sel.addEventListener('change', function () {{
+      var f = sel.value.replace(/['"]/g, '');
+      document.documentElement.style.setProperty('--doc-font-ar', "'" + f + "', 'Noto Sans Arabic', 'Segoe UI', Tahoma, sans-serif");
+      fitAllBlocks();
+    }});
+  }}
+  var rng = document.getElementById('hint-scale-range');
+  var lbl = document.getElementById('hint-scale-label');
+  if (rng) {{
+    rng.addEventListener('input', function () {{
+      document.documentElement.style.setProperty('--doc-scale', rng.value);
+      if (lbl) lbl.textContent = Math.round(parseFloat(rng.value) * 100) + '%';
+      fitAllBlocks();
+    }});
+  }}
+  window.addEventListener('DOMContentLoaded', fitAllBlocks);
+  window.addEventListener('load', fitAllBlocks);
+  window.addEventListener('resize', fitAllBlocks);
+  window.addEventListener('beforeprint', fitAllBlocks);
+}})();
+</script>
 </body>
 </html>"#
             );
@@ -1107,9 +1551,11 @@ pub fn export_document(
             let opts = SimpleFileOptions::default();
 
             let mut body_xml = String::new();
-            body_xml.push_str(
-                r#"<w:p><w:pPr><w:pStyle w:val="Title"/><w:bidi/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI" w:cs="Noto Sans Arabic"/><w:color w:val="2B4C6F"/><w:b/><w:sz w:val="36"/><w:rtl/></w:rPr><w:t>Hint — مستند مترجم</w:t></w:r></w:p>"#,
-            );
+            let xml_ar = escape_xml(&font_ar);
+            let xml_en = escape_xml(&font_en);
+            body_xml.push_str(&format!(
+                r#"<w:p><w:pPr><w:pStyle w:val="Title"/><w:bidi/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="{xml_en}" w:hAnsi="{xml_en}" w:cs="{xml_ar}"/><w:color w:val="2B4C6F"/><w:b/><w:sz w:val="36"/><w:rtl/></w:rPr><w:t>Hint — مستند مترجم</w:t></w:r></w:p>"#
+            ));
 
             for (pos, seg) in segments.iter().enumerate() {
                 let tr_text = if seg.translated.trim().is_empty() {
@@ -1123,10 +1569,10 @@ pub fn export_document(
                 if bilingual {
                     let orig_label = format!("الأصل / Original — صفحة {}", seg.index);
                     body_xml.push_str(&format!(
-                        r#"<w:p><w:pPr><w:spacing w:before="140" w:after="100"/><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="E5E0D5"/></w:pBdr></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI" w:cs="Noto Sans Arabic"/><w:color w:val="2B4C6F"/><w:b/><w:sz w:val="22"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+                        r#"<w:p><w:pPr><w:spacing w:before="140" w:after="100"/><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="E5E0D5"/></w:pBdr></w:pPr><w:r><w:rPr><w:rFonts w:ascii="{xml_en}" w:hAnsi="{xml_en}" w:cs="{xml_ar}"/><w:color w:val="2B4C6F"/><w:b/><w:sz w:val="22"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
                         escape_xml(&orig_label)
                     ));
-                    body_xml.push_str(&text_to_docx_paragraphs(&seg.original, orig_rtl, "3E4C59"));
+                    body_xml.push_str(&text_to_docx_paragraphs(&seg.original, orig_rtl, "3E4C59", &xml_ar, &xml_en, doc_scale));
                     body_xml.push_str(r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#);
                 }
 
@@ -1136,10 +1582,10 @@ pub fn export_document(
                     format!("English Translation — Page {}", seg.index)
                 };
                 body_xml.push_str(&format!(
-                    r#"<w:p><w:pPr><w:spacing w:before="140" w:after="100"/><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="E5E0D5"/></w:pBdr></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI" w:cs="Noto Sans Arabic"/><w:color w:val="3B8070"/><w:b/><w:sz w:val="22"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+                    r#"<w:p><w:pPr><w:spacing w:before="140" w:after="100"/><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="E5E0D5"/></w:pBdr></w:pPr><w:r><w:rPr><w:rFonts w:ascii="{xml_en}" w:hAnsi="{xml_en}" w:cs="{xml_ar}"/><w:color w:val="3B8070"/><w:b/><w:sz w:val="22"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
                     escape_xml(&tr_label)
                 ));
-                body_xml.push_str(&text_to_docx_paragraphs(tr_text, tr_rtl, "1F2933"));
+                body_xml.push_str(&text_to_docx_paragraphs(tr_text, tr_rtl, "1F2933", &xml_ar, &xml_en, doc_scale));
 
                 if pos + 1 < segments.len() {
                     body_xml.push_str(r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#);
@@ -1156,11 +1602,13 @@ pub fn export_document(
   <w:body>{body_xml}</w:body>
 </w:document>"#
             );
-            let styles_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            let styles_xml = format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI" w:cs="Noto Sans Arabic"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:color w:val="1F2933"/></w:rPr></w:rPrDefault></w:docDefaults>
+  <w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="{xml_en}" w:hAnsi="{xml_en}" w:cs="{xml_ar}"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:color w:val="1F2933"/></w:rPr></w:rPrDefault></w:docDefaults>
   <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:rPr><w:b/><w:sz w:val="36"/><w:color w:val="2B4C6F"/></w:rPr></w:style>
-</w:styles>"#;
+</w:styles>"#
+            );
 
             zip.start_file("[Content_Types].xml", opts).map_err(|e| e.to_string())?;
             zip.write_all(
@@ -1243,12 +1691,21 @@ fn format_text_as_html(text: &str) -> String {
     out
 }
 
-fn text_to_docx_paragraphs(text: &str, rtl: bool, color: &str) -> String {
+fn text_to_docx_paragraphs(
+    text: &str,
+    rtl: bool,
+    color: &str,
+    font_ar: &str,
+    font_en: &str,
+    doc_scale: f32,
+) -> String {
     let mut out = String::new();
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     if lines.is_empty() {
         return r#"<w:p><w:r><w:t></w:t></w:r></w:p>"#.to_string();
     }
+    let heading_sz = ((26.0 * doc_scale).round() as u32).clamp(16, 48);
+    let body_sz = ((21.0 * doc_scale).round() as u32).clamp(14, 40);
     for line in lines {
         let esc = escape_xml(line.trim());
         let is_heading = line.trim_start().starts_with('#');
@@ -1264,10 +1721,10 @@ fn text_to_docx_paragraphs(text: &str, rtl: bool, color: &str) -> String {
         };
         let r_color = if is_heading { "2B4C6F" } else { color };
         let bold = if is_heading { "<w:b/>" } else { "" };
-        let sz = if is_heading { "26" } else { "21" };
+        let sz = if is_heading { heading_sz } else { body_sz };
         let rtl_r = if rtl { "<w:rtl/>" } else { "" };
         out.push_str(&format!(
-            r#"<w:p>{ppr}<w:r><w:rPr><w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI" w:cs="Noto Sans Arabic"/><w:color w:val="{r_color}"/>{bold}<w:sz w:val="{sz}"/><w:szCs w:val="{sz}"/>{rtl_r}</w:rPr><w:t xml:space="preserve">{clean}</w:t></w:r></w:p>"#
+            r#"<w:p>{ppr}<w:r><w:rPr><w:rFonts w:ascii="{font_en}" w:hAnsi="{font_en}" w:cs="{font_ar}"/><w:color w:val="{r_color}"/>{bold}<w:sz w:val="{sz}"/><w:szCs w:val="{sz}"/>{rtl_r}</w:rPr><w:t xml:space="preserve">{clean}</w:t></w:r></w:p>"#
         ));
     }
     out

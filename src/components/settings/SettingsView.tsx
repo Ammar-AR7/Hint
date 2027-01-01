@@ -26,6 +26,7 @@ import {
 import {
   clearLearnedTyping,
   deleteGlossaryBackend,
+  getAppStatus,
   getLearnedTypingStats,
   getTypingDiagnostics,
   isTauriRuntime,
@@ -134,6 +135,8 @@ export const SettingsView: React.FC = () => {
   const [capturingAction, setCapturingAction] = useState<ShortcutAction | null>(null);
   const [diagnostics, setDiagnostics] = useState<TypingDiagnostics | null>(null);
   const [learnedStats, setLearnedStats] = useState<{ words: number; pairs: number } | null>(null);
+  const [typingAcceptKey, setTypingAcceptKey] = useState('Tab');
+  const [typingNavMode, setTypingNavMode] = useState('Alt+Arrows');
   const [editMode, setEditMode] = useState<'light' | 'dark'>(theme);
   const activeEditPalette = editMode === 'dark' ? darkPalette : lightPalette;
   const contrastReport = getPaletteContrastReport(activeEditPalette);
@@ -153,6 +156,11 @@ export const SettingsView: React.FC = () => {
       if (bindings && bindings.length > 0) {
         setKeybindings(bindings);
       }
+    });
+    void getAppStatus().then((st) => {
+      if (!st) return;
+      if (st.typing_accept_key) setTypingAcceptKey(st.typing_accept_key);
+      if (st.typing_nav_mode) setTypingNavMode(st.typing_nav_mode);
     });
   }, [setKeybindings]);
 
@@ -1052,6 +1060,76 @@ export const SettingsView: React.FC = () => {
                     </p>
                   </button>
                 ))}
+              </div>
+            </div>
+
+            <div className="border-t border-[var(--surface-border,#E5E0D5)] pt-4 space-y-3">
+              <div>
+                <h3 className="text-sm font-bold">
+                  {language === 'ar'
+                    ? 'اختصارات شريط الاقتراحات'
+                    : 'Suggestion Bar Shortcuts'}
+                </h3>
+                <p className="text-xs text-[var(--muted-text,#52606D)]">
+                  {language === 'ar'
+                    ? 'اختر مفتاح قبول الاقتراح ومفاتيح التنقّل بين الكلمات المقترحة بما يناسبك.'
+                    : 'Customize which keys accept a suggestion and navigate between chips.'}
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold">
+                    {language === 'ar' ? 'مفتاح قبول الاقتراح' : 'Accept Suggestion Key'}
+                  </label>
+                  <select
+                    value={typingAcceptKey}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setTypingAcceptKey(val);
+                      void setAppSetting('typing_accept_key', val);
+                      pushToast(
+                        language === 'ar'
+                          ? `تم ضبط مفتاح القبول: ${val}`
+                          : `Accept key set to: ${val}`,
+                        'success'
+                      );
+                    }}
+                    className="w-full h-10 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/30"
+                  >
+                    <option value="Tab">Tab</option>
+                    <option value="Enter">Enter</option>
+                    <option value="Ctrl+Space">Ctrl+Space</option>
+                    <option value="Alt+Space">Alt+Space</option>
+                    <option value="Ctrl+Enter">Ctrl+Enter</option>
+                    <option value="Shift+Tab">Shift+Tab</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold">
+                    {language === 'ar' ? 'مفاتيح التنقّل بين الاقتراحات' : 'Navigate Suggestions Keys'}
+                  </label>
+                  <select
+                    value={typingNavMode}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setTypingNavMode(val);
+                      void setAppSetting('typing_nav_mode', val);
+                      pushToast(
+                        language === 'ar'
+                          ? `تم ضبط مفاتيح التنقّل: ${val}`
+                          : `Navigation mode set to: ${val}`,
+                        'success'
+                      );
+                    }}
+                    className="w-full h-10 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/30"
+                  >
+                    <option value="Alt+Arrows">Alt + ← / →</option>
+                    <option value="Ctrl+Arrows">Ctrl + ← / →</option>
+                    <option value="Ctrl+Shift+Arrows">Ctrl + Shift + ← / →</option>
+                    <option value="UpDown">↑ / ↓</option>
+                  </select>
+                </div>
               </div>
             </div>
           </Card>

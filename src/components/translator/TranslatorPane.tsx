@@ -38,6 +38,8 @@ const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'webp', 'bmp'];
 export const TranslatorPane: React.FC = () => {
   const {
     language,
+    arabicFont,
+    englishFont,
     smartRouting,
     codeShield,
     activeModelId,
@@ -55,6 +57,8 @@ export const TranslatorPane: React.FC = () => {
 
   const [sourceLang, setSourceLang] = useState<LangCode>('auto');
   const [targetLang, setTargetLang] = useState<'ar' | 'en'>('ar');
+  const [docFont, setDocFont] = useState<string>(arabicFont || 'Noto Sans Arabic');
+  const [docFontScale, setDocFontScale] = useState<number>(100);
   const [inputText, setInputText] = useState('');
   const [result, setResult] = useState<TranslationResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -459,7 +463,8 @@ export const TranslatorPane: React.FC = () => {
     const out = await exportDocument(
       activeFile.name,
       { mode, format },
-      activeFile.segments
+      activeFile.segments,
+      { arabicFont: docFont, englishFont, fontScalePct: docFontScale }
     );
     if (out) {
       pushToast(
@@ -845,6 +850,31 @@ export const TranslatorPane: React.FC = () => {
             </Button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={docFont}
+              onChange={(e) => setDocFont(e.target.value)}
+              title={language === 'ar' ? 'خط التصدير' : 'Export font'}
+              className="h-8 px-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/30"
+            >
+              <option value="Noto Sans Arabic">Noto Sans Arabic</option>
+              <option value="IBM Plex Sans Arabic">IBM Plex Sans Arabic</option>
+              <option value="Cairo">Cairo</option>
+              <option value="Tajawal">Tajawal</option>
+              <option value="Amiri">Amiri</option>
+              <option value="Segoe UI">Segoe UI</option>
+              <option value="Tahoma">Tahoma</option>
+            </select>
+            <select
+              value={docFontScale}
+              onChange={(e) => setDocFontScale(Number(e.target.value))}
+              title={language === 'ar' ? 'حجم خط التصدير' : 'Export font size'}
+              className="h-8 px-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/30"
+            >
+              <option value={85}>85%</option>
+              <option value={100}>100%</option>
+              <option value={115}>115%</option>
+              <option value={125}>125%</option>
+            </select>
             <Button
               size="sm"
               variant="secondary"
